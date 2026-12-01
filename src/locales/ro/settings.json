@@ -3,7 +3,7 @@
     "title": "Temporizator",
     "hint": "Cât de des se verifică dacă s-a schimbat Consum.",
     "hint_laborator": "Cât de des se verifică dacă s-a schimbat Laborator.xlsx.",
-    "hint_calitate": "Cât de des se verifică dacă s-a schimbat Calitate.xlsx.",
+    "hint_calitate": "Cât de des să se verifice ce este selectat în Betsy.",
     "interval": "Interval de verificare",
     "settle": "Pauză după modificarea fișierului",
     "seconds": "{{n}} s"
@@ -32,18 +32,21 @@
   "backups": {
     "title": "Copii de rezervă",
     "keep": "Păstrați copiile tabelelor",
+    "keep_calitate": "Păstrați copiile fișelor",
     "days": "{{count}} zile",
     "hint": "Copiile — în folderul „backup/Atelier” lângă tabele.",
     "hint_laborator": "Copiile — în folderul „backup/Laborator” lângă tabel.",
-    "hint_calitate": "Copiile — în folderul „backup/Calitate” lângă tabel."
+    "hint_calitate": "Copiile fișelor — în „backup/Betsy” lângă ele."
   },
   "actions": {
     "title": "Acțiuni",
     "hint": "Rezultatul apare în jurnal, pe fila „Acasă”.",
     "plan": "Rulare de test",
     "plan_laborator": "Citiți tabelul",
+    "plan_calitate": "Tipărire de test",
     "planHint": "Arată planul, nu scrie nimic",
     "planHint_laborator": "Ultima înregistrare din Laborator.xlsx — în jurnal, cu copie",
+    "planHint_calitate": "Verificări și șablon în Betsy, fără „Print label”",
     "write": "Rulare reală",
     "writeHint": "Scrie în Sarjele și Probe, cu copie de rezervă",
     "migratePlan": "Migrare de test",
@@ -55,7 +58,6 @@
     "guard": "Nu scrie în fișiere deschise",
     "guardHint": "Cât Sarjele sau Probe e deschis, scrierea așteaptă",
     "guardHint_laborator": "Cât Laborator.xlsx e deschis, scrierea așteaptă",
-    "guardHint_calitate": "Cât Calitate.xlsx e deschis, scrierea așteaptă",
     "guardUnlock": "Deschide lacătul ca să schimbi setarea",
     "guardLock": "Închide setarea cu lacătul",
     "autoProjects": "Conectează automat proiectele noi",
@@ -92,7 +94,9 @@
     "startMinimized": "Pornește minimizat",
     "startMinimizedHint": "Fereastra nu se deschide, aplicația merge direct în bara de sistem",
     "tray": "Minimizează în bara de sistem",
-    "trayHint": "Închiderea ferestrei nu oprește monitorizarea"
+    "trayHint": "Închiderea ferestrei nu oprește monitorizarea",
+    "sounds": "Sunetele scrierii",
+    "soundsHint": "Începutul, mersul și sfârșitul tipăririi din Betsy"
   },
   "about": {
     "title": "Despre aplicație",

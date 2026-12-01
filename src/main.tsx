@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from '@/app/App'
 import { initI18n } from '@/app/i18n'
 import { startBellListener } from '@/app/bellListener'
+import { startRunSounds } from '@/app/runSounds'
 import { startSession } from '@/app/state'
 import '@/styles/index.css'
 
@@ -20,4 +21,6 @@ void startSession().then(() => {
   )
   // «звонок» телефонов через Firestore (мост с телефонами), если главный процесс велит слушать
   startBellListener()
+  // звуки записи из Betsy: начало, такт, пока идёт, конец
+  startRunSounds()
 })

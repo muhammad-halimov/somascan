@@ -9,6 +9,7 @@
  *   lab-migrate    разделить бюллетень и дату в таблице лаборатории (`laborator/LaboratorMigration`)
  *   lab-read       последняя запись таблицы лаборатории — в итог, таблица не меняется (`laborator/LaboratorReader`)
  *   betsy-write    результат лаборатории элемента рапорта Betsy — в строку 6 рапорта (`betsy/BetsyWriter`)
+ *   betsy-print    печать фиши выделенного на доске Betsy в DOCX (`betsy/print/BetsyPrinter`, только Windows)
  *
  * Итог прогона (`RunSummary`) пишется в JSON_OUT и при ошибке. Код выхода: 0 — готово, 1 — ошибка,
  * 3 — запись отложена (файл открыт в редакторе или занят другим прогоном).
@@ -17,9 +18,12 @@ import fs from 'node:fs'
 import ExcelJS from 'exceljs'
 import { message, MessageError } from '@/shared/messages'
 import { ENGINE_EXIT, type RunSummary } from '@/shared/protocol'
+import { isTableDesk } from '@/shared/settings'
 import { SarjeleWriter } from './books/SarjeleWriter'
 import type { EngineOptions } from './EngineOptions'
+import { BetsyPrinter } from './betsy/print/BetsyPrinter'
 import { BetsyWriter } from './betsy/BetsyWriter'
+import { CancelledError } from './Cancel'
 import { Backups, type BackupFile } from './FileGuard'
 import { LaboratorMigration } from './laborator/LaboratorMigration'
 import { LaboratorReader } from './laborator/LaboratorReader'
@@ -39,11 +43,14 @@ export class SyncEngine {
   private readonly out: TextSink
   /** Метка прогона (бэкапы). */
   private readonly stamp: string
+  /** Отмена прогона (запись в рапорт Betsy, печать из Betsy). */
+  private readonly signal: AbortSignal | undefined
 
-  constructor(options: EngineOptions, out: TextSink = consoleSink, now = new Date()) {
+  constructor(options: EngineOptions, out: TextSink = consoleSink, now = new Date(), signal?: AbortSignal) {
     this.options = options
     this.out = out
     this.stamp = Backups.stamp(now)
+    this.signal = signal
   }
 
   /** @returns Код выхода процесса. */
@@ -70,12 +77,17 @@ export class SyncEngine {
       if (command === 'lab-migrate') return await this.labMigrate(report)
       if (command === 'lab-read') return await this.labRead(report)
       if (command === 'betsy-write') return await this.betsyWrite(report)
+      if (command === 'betsy-print') return await this.betsyPrint(report)
       if (!this.filesGiven()) {
         report.summary.error = message('error.usage')
         return ENGINE_EXIT.error
       }
       return command === 'create-sheets' ? await this.createSheets(report) : await this.sync(report)
     } catch (e) {
+      if (e instanceof CancelledError) {
+        report.say('tech.cancelled', undefined, 'warn')
+        return ENGINE_EXIT.cancelled
+      }
       // ошибка прогона: итог с причиной уходит в окно, стек — в технический журнал
       if (e instanceof MessageError) report.fail(e.msg)
       else {
@@ -170,8 +182,19 @@ export class SyncEngine {
       return ENGINE_EXIT.error
     }
     report.say('tech.engine', { version: ENGINE_VERSION })
-    const writer = new BetsyWriter({ lab: desk.file, file: options.betsy, signature: options.signature, backupDays: options.backupDays, guardOpenFiles: options.guardOpenFiles }, report, this.stamp)
+    const writer = new BetsyWriter({ lab: desk.file, file: options.betsy, signature: options.signature, backupDays: options.backupDays, guardOpenFiles: options.guardOpenFiles }, report, this.stamp, this.signal)
     return writer.run()
+  }
+
+  /** Печать фиши из Betsy (`--calitate --print [--apply] <директория рапортов>`). */
+  private async betsyPrint(report: RunReport): Promise<number> {
+    const { options } = this
+    if (options.desk?.kind !== 'calitate' || !options.betsy) {
+      report.summary.error = message('error.betsyPrintUsage')
+      return ENGINE_EXIT.error
+    }
+    report.say('tech.engine', { version: ENGINE_VERSION })
+    return new BetsyPrinter({ dir: options.betsy, apply: options.apply, backupDays: options.backupDays }, report, this.stamp, this.signal).run()
   }
 
   /** Создаёт недостающие листы проектов (`--create-sheets [--apply]`). */
@@ -203,13 +226,18 @@ export class SyncEngine {
 
   /**
    * Откат к бэкапу (`--restore [метка] …`); без метки — список меток. Цех — Sarjele и Probe (Consum — если есть копия),
-   * рабочее место с одной таблицей — его таблица.
+   * рабочее место с одной таблицей — его таблица (у рабочего места без таблиц откатывать нечего).
    */
   private restore(report: RunReport): number {
     const { options } = this
     const { stamp, consums } = options.restore!
     const desk = options.desk
-    const required: BackupFile[] = desk ? [{ file: desk.file, kind: desk.kind }] : [{ file: options.sarjele, kind: 'sarjele' }, { file: options.probe, kind: 'probe' }]
+    const kind = desk ? desk.kind : null
+    if (kind && !isTableDesk(kind)) {
+      report.summary.error = message('error.usage')
+      return ENGINE_EXIT.error
+    }
+    const required: BackupFile[] = desk && kind ? [{ file: desk.file, kind }] : [{ file: options.sarjele, kind: 'sarjele' }, { file: options.probe, kind: 'probe' }]
     if (!stamp) {
       const stamps = Backups.stamps(required[0]!)
       report.say('tech.backupsTitle', { list: stamps.length ? '' : message('tech.none') })

@@ -18,20 +18,15 @@
   "stop": "Oprește",
   "write": "Scriere",
   "writeHint": "Scrie în raportul Betsy",
-  "writeConfirm": {
-    "title": "Scrieți în raportul Betsy?",
-    "dir": "Rc decofr., Data și semnătura laborantului vor fi scrise în rândul 6 al celui mai recent raport din {{path}}. O copie a raportului rămâne în backup/Betsy.",
-    "file": "Rc decofr., Data și semnătura laborantului vor fi scrise în rândul 6 al raportului {{path}}. O copie a raportului rămâne în backup/Betsy.",
-    "ok": "Scrie",
-    "cancel": "Anulare"
-  },
-  "noWatch": "Monitorizarea pentru Calitate nu este încă configurată.",
+  "writeHint_laborator": "Scrie rezultatul laboratorului în raportul Betsy",
+  "writeHint_calitate": "Tipărește fișa selecției din Betsy",
+  "cancel": "Anulează",
+  "cancelHint": "Anulează scrierea: se oprește la următorul pas sigur",
   "mode": {
     "title": "Mod",
     "write": "Scrie în fișiere",
     "writeOn": "Scrie în Sarjele, Probe și Consum, cu copie de rezervă.",
-    "writeOff": "Mod de test: fișierele nu se modifică.",
-    "lockedWhileRunning": "Modul și locul de muncă se schimbă doar cu monitorizarea oprită."
+    "writeOff": "Mod de test: fișierele nu se modifică."
   },
   "journal": {
     "title": "Jurnal",
@@ -47,10 +42,12 @@
       "read": "Citit",
       "nothing": "Fără modificări",
       "deferred": "Amânat",
+      "cancelled": "Anulat",
       "failed": "Eroare"
     },
     "running": "Citesc fișierele și calculez…",
     "crashed": "Motorul s-a oprit cu o eroare — detalii mai jos.",
+    "cancelled": "Anulat: nu s-a scris nimic.",
     "details": "Detalii",
     "hideDetails": "Ascunde detaliile",
     "more": "încă {{n}}",
@@ -116,6 +113,14 @@
     "betsyElement": "Elementul {{code}} · seria {{serie}} · TURNAT LA {{cast}}",
     "betsyLab": "Tabelul laboratorului: rândul {{row}}, Nr.bul. {{bulletin}}",
     "betsyOthers": "s-au mai potrivit rânduri: {{n}}",
-    "nothingBetsy": "Nu s-a scris nimic în raport."
+    "nothingBetsy": "Nu s-a scris nimic în raport.",
+    "print": "Tipărire din Betsy",
+    "printElement": "{{element}} · serii {{serie}} · {{pcs}} buc. · {{kind}}",
+    "printBoard": "Selectate pe tablă: {{pcs}} — rapoartele Betsy nu au fost deschise",
+    "printTemplate": "Șablon: {{template}}",
+    "printFile": "Fișă: {{file}}",
+    "printPassed": "Verificări trecute: {{n}}",
+    "printFailed": "Verificări nereușite: {{n}}",
+    "nothingPrint": "Nu s-a tipărit nimic."
   }
 }

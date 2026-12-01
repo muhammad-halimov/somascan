@@ -19,7 +19,7 @@ import { useLocale, useMessages } from '@/app/i18n'
 import { api, appInfoStore, runStore, settingsStore, useSettings, useStore } from '@/app/state'
 import type { Message } from '@/shared/messages'
 import type { ActionName, SignatureImage } from '@/shared/protocol'
-import { LANGUAGES, type AppSettings, type Language, type Workplace } from '@/shared/settings'
+import { hasTables, LANGUAGES, type AppSettings, type Language, type Workplace } from '@/shared/settings'
 import './settings.css'
 
 /** Интервалы проверки и паузы после изменения, с (до 10 с). */
@@ -57,7 +57,7 @@ export function SettingsScreen({ goHome }: { goHome: () => void }) {
   )
 }
 
-/** Интервал проверки Consum и пауза после изменения файла. */
+/** Интервал проверки Consum и пауза после изменения файла (без таблиц — только интервал). */
 function TimerSection({ settings }: { settings: AppSettings }) {
   const { t } = useTranslation('settings')
   const seconds = (values: number[]) => values.map((s) => ({ value: s, label: t('timer.seconds', { n: s }), icon: <ClockIcon /> }))
@@ -65,8 +65,12 @@ function TimerSection({ settings }: { settings: AppSettings }) {
     <FormSection title={t('timer.title')} icon={<RefreshIcon />} hint={t('timer.hint', { context: settings.workplace })}>
       <span className="form-section-hint">{t('timer.interval')}</span>
       <Tabs label={t('timer.interval')} value={settings.intervalSec} options={seconds(INTERVALS)} onChange={(intervalSec) => settingsStore.update({ intervalSec })} />
-      <span className="form-section-hint">{t('timer.settle')}</span>
-      <Tabs label={t('timer.settle')} value={settings.settleSec} options={seconds(SETTLES)} onChange={(settleSec) => settingsStore.update({ settleSec })} />
+      {hasTables(settings.workplace) && (
+        <>
+          <span className="form-section-hint">{t('timer.settle')}</span>
+          <Tabs label={t('timer.settle')} value={settings.settleSec} options={seconds(SETTLES)} onChange={(settleSec) => settingsStore.update({ settleSec })} />
+        </>
+      )}
     </FormSection>
   )
 }
@@ -155,9 +159,9 @@ function BackupsSection({ settings }: { settings: AppSettings }) {
   const { t } = useTranslation('settings')
   return (
     <FormSection title={t('backups.title')} icon={<ClockIcon />} hint={t('backups.hint', { context: settings.workplace })}>
-      <span className="form-section-hint">{t('backups.keep')}</span>
+      <span className="form-section-hint">{t('backups.keep', { context: settings.workplace })}</span>
       <Tabs
-        label={t('backups.keep')}
+        label={t('backups.keep', { context: settings.workplace })}
         value={settings.backupDays}
         options={BACKUP_DAYS.map((count) => ({ value: count, label: t('backups.days', { count }), icon: <CalendarIcon /> }))}
         onChange={(backupDays) => settingsStore.update({ backupDays })}
@@ -175,6 +179,8 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
   const toggleGuard = () => settingsStore.update({ guardOpenFiles: !settings.guardOpenFiles })
   const context = settings.workplace
   const atelier = context === 'atelier'
+  // у контроля качества таблиц нет: ни защиты открытых таблиц, ни отката
+  const tables = hasTables(context)
 
   const act = async (name: ActionName) => {
     if (name === 'write' || name === 'migrate-write') {
@@ -200,7 +206,7 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
   return (
     <FormSection title={t('actions.title')} icon={<WrenchIcon />} hint={t('actions.hint')}>
       <List label={t('actions.title')}>
-        {context !== 'calitate' && <ListItem leading={<PlayIcon />} primary={t('actions.plan', { context })} secondary={t('actions.planHint', { context })} onClick={() => void act('plan')} disabled={busy} />}
+        <ListItem leading={<PlayIcon />} primary={t('actions.plan', { context })} secondary={t('actions.planHint', { context })} onClick={() => void act('plan')} disabled={busy} />
         {atelier && <ListItem leading={<PlayIcon />} primary={t('actions.write')} secondary={t('actions.writeHint')} onClick={() => void act('write')} disabled={busy} />}
         {context !== 'calitate' && (
           <>
@@ -208,25 +214,27 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
             <ListItem leading={<TableIcon />} primary={t('actions.migrateWrite')} secondary={t('actions.migrateWriteHint', { context })} onClick={() => void act('migrate-write')} disabled={busy} />
           </>
         )}
-        {/* переключатель за замком; замок закрывается снова при уходе с вкладки */}
-        <ListItem
-          itemRole="checkbox"
-          leading={<FileIcon />}
-          primary={t('actions.guard')}
-          secondary={t('actions.guardHint', { context })}
-          selected={settings.guardOpenFiles}
-          disabled={guardLocked}
-          aside={
-            <>
-              <LockButton locked={guardLocked} label={guardLocked ? t('actions.guardUnlock') : t('actions.guardLock')} onToggle={() => setGuardLocked(!guardLocked)} />
-              {/* переключатель справа от замка — отдельной кнопкой (строку тоже можно нажать) */}
-              <button type="button" className="switch-btn" tabIndex={-1} aria-hidden="true" disabled={guardLocked} onClick={toggleGuard}>
-                <Switch on={settings.guardOpenFiles} />
-              </button>
-            </>
-          }
-          onClick={toggleGuard}
-        />
+        {/* переключатель за замком (замок закрывается снова при уходе с вкладки); без таблиц писать не во что */}
+        {tables && (
+          <ListItem
+            itemRole="checkbox"
+            leading={<FileIcon />}
+            primary={t('actions.guard')}
+            secondary={t('actions.guardHint', { context })}
+            selected={settings.guardOpenFiles}
+            disabled={guardLocked}
+            aside={
+              <>
+                <LockButton locked={guardLocked} label={guardLocked ? t('actions.guardUnlock') : t('actions.guardLock')} onToggle={() => setGuardLocked(!guardLocked)} />
+                {/* переключатель справа от замка — отдельной кнопкой (строку тоже можно нажать) */}
+                <button type="button" className="switch-btn" tabIndex={-1} aria-hidden="true" disabled={guardLocked} onClick={toggleGuard}>
+                  <Switch on={settings.guardOpenFiles} />
+                </button>
+              </>
+            }
+            onClick={toggleGuard}
+          />
+        )}
         {atelier && (
           <>
             <ListItem
@@ -241,7 +249,7 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
             <ListItem leading={<LinkIcon />} primary={t('actions.links')} secondary={t('actions.linksHint')} onClick={() => void api.open('links')} />
           </>
         )}
-        <ListItem leading={<ResetIcon />} primary={t('actions.restore')} secondary={backups ? t('actions.restoreOpen') : t('actions.restoreHint')} expanded={!!backups} onClick={() => void (async () => setBackups(backups ? null : await api.backups()))()} disabled={busy} />
+        {tables && <ListItem leading={<ResetIcon />} primary={t('actions.restore')} secondary={backups ? t('actions.restoreOpen') : t('actions.restoreHint')} expanded={!!backups} onClick={() => void (async () => setBackups(backups ? null : await api.backups()))()} disabled={busy} />}
       </List>
       {backups &&
         (backups.length === 0 ? (
@@ -257,10 +265,10 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
   )
 }
 
-/** Язык, тема, автозапуск, трей. */
+/** Язык, тема, автозапуск, трей, звуки. */
 function SystemSection({ settings }: { settings: AppSettings }) {
   const { t } = useTranslation('settings')
-  const toggle = (key: 'openAtLogin' | 'startMinimized' | 'trayMinimize') => settingsStore.update({ [key]: !settings[key] })
+  const toggle = (key: 'openAtLogin' | 'startMinimized' | 'trayMinimize' | 'sounds') => settingsStore.update({ [key]: !settings[key] })
   return (
     <FormSection title={t('system.title')} icon={<SunIcon />}>
       <span className="form-section-hint">{t('system.language')}</span>
@@ -288,6 +296,7 @@ function SystemSection({ settings }: { settings: AppSettings }) {
         <ListItem itemRole="checkbox" primary={t('system.login')} secondary={t('system.loginHint')} selected={settings.openAtLogin} trailing={<Switch on={settings.openAtLogin} />} onClick={() => toggle('openAtLogin')} />
         <ListItem itemRole="checkbox" primary={t('system.startMinimized')} secondary={t('system.startMinimizedHint')} selected={settings.startMinimized} trailing={<Switch on={settings.startMinimized} />} onClick={() => toggle('startMinimized')} />
         <ListItem itemRole="checkbox" primary={t('system.tray')} secondary={t('system.trayHint')} selected={settings.trayMinimize} trailing={<Switch on={settings.trayMinimize} />} onClick={() => toggle('trayMinimize')} />
+        <ListItem itemRole="checkbox" primary={t('system.sounds')} secondary={t('system.soundsHint')} selected={settings.sounds} trailing={<Switch on={settings.sounds} />} onClick={() => toggle('sounds')} />
       </List>
     </FormSection>
   )

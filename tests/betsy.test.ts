@@ -20,7 +20,7 @@ import { dateLabel } from '../src/engine/laborator/LaboratorBook'
 import { sameElement, sameProject, seriesContains, valueLabel } from '../src/engine/laborator/LabMatch'
 import { resolveBetsyReport } from '../src/host/files'
 import { StorageService } from '../src/host/StorageService'
-import { runOutcome } from '../src/shared/protocol'
+import { ENGINE_EXIT, runOutcome } from '../src/shared/protocol'
 import { betsySource, DEFAULT_SETTINGS, parseSettings, type AppSettings } from '../src/shared/settings'
 import { isWeekend, workdaysBefore, workdaysBetween } from '../src/shared/workdays'
 import { runEngine } from './fixtures'
@@ -144,10 +144,10 @@ async function workspace(report: Parameters<typeof betsyDocx>[0] = {}) {
 }
 
 /** «Запись»: рапорт — как у главного процесса (`resolveBetsyReport`: директория — её последний рапорт), затем движок. */
-async function write(f: { dir: string; lab: string }, source: string, signature = '') {
+async function write(f: { dir: string; lab: string }, source: string, signature = '', signal?: AbortSignal) {
   const found = await resolveBetsyReport(source, !fs.statSync(source).isDirectory())
   assert.ok('file' in found, 'рапорт найден')
-  return runEngine(f.dir, ['--laborator', '--betsy', '--apply', f.lab, found.file], signature ? { SIGNATURE: signature } : {})
+  return runEngine(f.dir, ['--laborator', '--betsy', '--apply', f.lab, found.file], signature ? { SIGNATURE: signature } : {}, signal)
 }
 
 const open = async (file: string) => BetsyReport.open(fs.readFileSync(file))
@@ -273,6 +273,19 @@ test('запись не выполняется: нет строки в табл�
   assert.equal(opened.summary.error?.code, 'betsy.open')
 })
 
+test('запись отменена до сохранения: рапорт не меняется, итог «Отменено»', async () => {
+  const f = await workspace()
+  const before = fs.readFileSync(f.latest)
+  const cancel = new AbortController()
+  cancel.abort()
+  const { code, summary, text } = await write(f, f.reports, f.signature, cancel.signal)
+  assert.equal(code, ENGINE_EXIT.cancelled)
+  assert.equal(runOutcome(summary, code), 'cancelled')
+  assert.equal(summary.wrote, false)
+  assert.match(text, /Отменено оператором/)
+  assert.deepEqual(fs.readFileSync(f.latest), before)
+})
+
 test('какой рапорт: директория — последний, вручную — сам файл; иначе — почему нет', async () => {
   const f = await workspace()
   assert.deepEqual(await resolveBetsyReport(f.reports, false), { file: f.latest })
@@ -320,15 +333,19 @@ test('«Хранилище»: директория — её последний �
   assert.deepEqual((await storage.checkBetsy(path.join(f.dir, 'nope'), false)).msg, { code: 'betsy.notFound', params: { path: path.join(f.dir, 'nope') } })
 })
 
-test('«Запись» у цеха и контроля качества: пока не настроена — предупреждение, движок не запускается', async () => {
+test('«Запись» у цеха пока не настроена, у качества вне Windows — ошибка: движок не запускается', async () => {
   const { SyncService } = await import('../src/host/SyncService')
-  for (const workplace of ['atelier', 'calitate'] as const) {
+  const cases = [
+    ['atelier', 'warn', 'betsy.notConfigured'],
+    ...(process.platform === 'win32' ? [] : [['calitate', 'err', 'betsyPrint.windowsOnly']]),
+  ] as const
+  for (const [workplace, level, code] of cases) {
     const events: Array<{ level: string; code: string }> = []
-    const journal = { event: (level: string, msg: { code: string }) => events.push({ level, code: msg.code }) }
+    const journal = { event: (l: string, msg: { code: string }) => events.push({ level: l, code: msg.code }) }
     const runner = { run: () => assert.fail('движок не должен запускаться') }
     const sync = new SyncService({ getSnapshot: () => ({ ...DEFAULT_SETTINGS, workplace }) } as never, journal as never, runner as never)
-    assert.deepEqual(await sync.writeBetsy(), { ok: false, error: { code: 'betsy.notConfigured' } })
-    assert.deepEqual(events, [{ level: 'warn', code: 'betsy.notConfigured' }])
+    assert.deepEqual(await sync.writeBetsy(), { ok: false, error: { code } })
+    assert.deepEqual(events, [{ level, code }])
   }
 })
 

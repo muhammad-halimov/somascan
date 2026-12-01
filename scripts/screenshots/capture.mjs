@@ -69,7 +69,7 @@ function settings(language, target) {
     googleDrive: { account: 'user@example.com', folder: '', token: '' },
     projects: PROJECTS.map((name) => ({ name, aliases: [], sheet: name, prefix: '', create: true, enabled: true, locked: true })),
     intervalSec: 10, settleSec: 3, backupDays: 30, rule: 'latest',
-    openAtLogin: true, autoProjects: true, trayMinimize: true, startMinimized: false, guardOpenFiles: true, bridge: true,
+    openAtLogin: true, autoProjects: true, trayMinimize: true, startMinimized: false, guardOpenFiles: true, sounds: true, bridge: true,
     firestore: { enabled: true, projectId: 'somascan-demo', apiKey: 'AIzaSyDemo-key' },
   }
 }
@@ -162,14 +162,14 @@ function stub(language, target) {
     const noop = () => () => {}
     const sheets = ['2025', '2026']
     window.api = {
-      init: async () => ({ settings: data.settings, run: { status: 'watching', busy: null, nextCheckAt: Date.now() + 7400, lastCheckAt: Date.now(), lastRunAt: ${AT}, pending: [], bridge: { syncedAt: ${AT} + 1263000, waiting: false, problem: null, bell: null, bellError: null } }, journal: data.journal, version: '1.0.0', year: 2026, platform: 'win32', documents: 'C:\\\\Users\\\\operator\\\\Documents' }),
+      init: async () => ({ settings: data.settings, run: { status: 'watching', busy: null, nextCheckAt: Date.now() + 7400, lastCheckAt: Date.now(), lastRunAt: ${AT}, pending: [], cancelling: false, bridge: { syncedAt: ${AT} + 1263000, waiting: false, problem: null, bell: null, bellError: null } }, journal: data.journal, version: '1.0.0', year: 2026, platform: 'win32', documents: 'C:\\\\Users\\\\operator\\\\Documents' }),
       setSettings: async (patch) => Object.assign(data.settings, patch),
       start: async () => ({ ok: true }), stop: async () => {}, pick: async () => null,
       check: async (kind) => ({ ok: true, msg: { code: 'check.ok', params: { n: kind === 'probe' ? 2 : 3, date: ${AT} } }, sheets: kind === 'probe' ? sheets : ['PETRA DATE', 'NORD INFRA', 'LACUL VERDE'] }),
       scan: async () => data.scan, setLink: async () => ({}), createSheets: async () => ({ ok: true }),
       action: async () => ({ ok: true }), backups: async () => [], restore: async () => ({ ok: true }), confirm: async () => false,
       mountSmb: async () => ({ ok: true, mount: '\\\\\\\\192.168.1.20\\\\Atelier' }), smbStatus: async () => ({ ok: true, mount: '\\\\\\\\192.168.1.20\\\\Atelier' }), smbPassword: async () => '',
-      pickBetsy: async () => null, writeBetsy: async () => ({ ok: true }),
+      pickBetsy: async () => null, writeBetsy: async () => ({ ok: true }), checkBetsyDir: async () => ({ ok: true, msg: { code: 'check.betsyDirOk', params: { n: 12 } } }),
       checkBetsy: async () => ({ ok: true, msg: { code: 'check.betsyLatest', params: { file: 'Raport 2026-10-30.docx', code: 'GRINDA-G3', serie: '41', cast: '29/10/2026' } } }),
       signature: async () => null, pickSignature: async () => null, removeSignature: async () => {}, driveSignIn: async () => ({ ok: true }), driveSignOut: async () => {}, bridgeBell: async () => {},
       clearJournal: async () => {}, open: async () => {},

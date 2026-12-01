@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { message, MessageError, type Message } from '@/shared/messages'
-import type { FileKind } from '@/shared/settings'
+import type { FileKind, TablelessDesk } from '@/shared/settings'
 
 // ── Блокировка записи ───────────────────────────────────────────────────────
 
@@ -203,8 +203,11 @@ export interface RestoreResult {
   savedAs: string
 }
 
-/** Вид копируемого файла: таблица или рапорт Betsy (`engine/betsy`). */
-export type BackupKind = FileKind | 'betsy'
+/**
+ * Вид копируемого файла: таблица (у рабочих мест без таблиц копировать нечего) или документ Betsy — рапорт,
+ * в который пишет лаборатория, или фиша контроля качества (`engine/betsy`).
+ */
+export type BackupKind = Exclude<FileKind, TablelessDesk> | 'betsy'
 
 /** Файл для копии: путь и вид (по виду выбирается папка копий). */
 export interface BackupFile {
@@ -213,13 +216,12 @@ export interface BackupFile {
 }
 
 /**
- * Папки копий внутри `backup` по видам файлов — у каждого рабочего места своя, у рапортов Betsy — своя
- * (рядом с рапортами):
+ * Папки копий внутри `backup` по видам файлов: таблицы — в ветке рабочего места, документы Betsy (рапорты
+ * и фиши) — в своей папке, не вперемешку с таблицами (папка `backup` — рядом с самим файлом):
  *
  *     backup/
  *       Atelier/Consum, Atelier/Probe, Atelier/Sarjele
  *       Laborator/
- *       Calitate/
  *       Betsy/
  */
 export const BACKUP_FOLDERS: Record<BackupKind, readonly string[]> = {
@@ -227,7 +229,6 @@ export const BACKUP_FOLDERS: Record<BackupKind, readonly string[]> = {
   probe: ['Atelier', 'Probe'],
   sarjele: ['Atelier', 'Sarjele'],
   laborator: ['Laborator'],
-  calitate: ['Calitate'],
   betsy: ['Betsy'],
 }
 
@@ -297,9 +298,10 @@ export class Backups {
       const dir = Backups.dir(table)
       fs.mkdirSync(dir, { recursive: true })
       fs.copyFileSync(table.file, Backups.copy(table, stamp))
-      for (const name of fs.readdirSync(dir)) {
-        const p = path.join(dir, name)
-        if (now - fs.statSync(p).mtimeMs > this.retentionDays * DAY_MS) fs.unlinkSync(p)
+      // рядом с копиями могут быть папки (ветки других видов): их не трогаем
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, entry.name)
+        if (entry.isFile() && now - fs.statSync(p).mtimeMs > this.retentionDays * DAY_MS) fs.unlinkSync(p)
       }
     }
   }

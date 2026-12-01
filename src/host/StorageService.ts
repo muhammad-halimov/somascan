@@ -14,12 +14,13 @@
  * общую папку сама, если таблицы на ней недоступны (`SyncService.readyToRead`).
  *
  * Рапорты Betsy (`checkBetsy`): у директории — её последний рапорт, у рапорта, выбранного вручную, — он сам;
- * рапорт читается как для записи (`engine/betsy/BetsyReport`): элемент и строка 6 на месте.
+ * рапорт читается как для записи (`engine/betsy/BetsyReport`): элемент и строка 6 на месте. У контроля качества
+ * директория — куда ложится фиша из Betsy (`checkBetsyDir`): есть ли и можно ли писать.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import JSZip from 'jszip'
-import { BetsyReport } from '@/engine/betsy/BetsyReport'
+import { BetsyReport, isReportName } from '@/engine/betsy/BetsyReport'
 import { columnLetters } from '@/engine/Cells'
 import { findHeader, HEADER_ROWS } from '@/engine/laborator/LabHeader'
 import { message, MessageError, type Message } from '@/shared/messages'
@@ -129,6 +130,25 @@ export class StorageService {
   checkBetsy(source: string, manual: boolean): Promise<CheckResult> {
     if (!source) return Promise.resolve({ ok: false, msg: message('check.noPath') })
     return withTimeout(this.readBetsy(source, manual), CHECK_TIMEOUT_MS, timedOut)
+  }
+
+  /** Проверяет директорию, куда ложится фиша из Betsy: есть, это папка, можно писать; итог — сколько в ней рапортов. */
+  checkBetsyDir(dir: string): Promise<CheckResult> {
+    if (!dir) return Promise.resolve({ ok: false, msg: message('check.noPath') })
+    return withTimeout(this.readBetsyDir(dir), CHECK_TIMEOUT_MS, timedOut)
+  }
+
+  private async readBetsyDir(dir: string): Promise<CheckResult> {
+    const st = await fs.promises.stat(dir).catch(() => null)
+    if (!st) return { ok: false, msg: message('betsy.notFound', { path: dir }) }
+    if (!st.isDirectory()) return { ok: false, msg: message('check.betsyNotDir') }
+    try {
+      await fs.promises.access(dir, fs.constants.W_OK)
+      const reports = (await fs.promises.readdir(dir)).filter(isReportName).length
+      return { ok: true, msg: message('check.betsyDirOk', { n: reports }) }
+    } catch (e) {
+      return { ok: false, msg: message('check.betsyReadOnly', { error: (e as Error).message }) }
+    }
   }
 
   /** Проверка рапорта: какой рапорт и его элемент. */

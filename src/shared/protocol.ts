@@ -30,7 +30,9 @@ export const IPC = {
   removeSignature: 'signature:remove',
   pickBetsy: 'betsy:pick',
   checkBetsy: 'betsy:check',
+  checkBetsyDir: 'betsy:checkDir',
   writeBetsy: 'betsy:write',
+  cancelWrite: 'betsy:cancel',
   driveSignIn: 'drive:signIn',
   driveSignOut: 'drive:signOut',
   bridgeBell: 'bridge:bell',
@@ -55,12 +57,29 @@ export const ENGINE_EXIT = {
   error: 1,
   /** Запись отложена: файл открыт в редакторе или занят другим прогоном. */
   deferred: 3,
+  /** Прогон отменён по просьбе программы (`ENGINE_CANCEL`). */
+  cancelled: 4,
 } as const
+
+/** Строка в stdin движка: остановиться на ближайшем шаге, где можно (см. `engine/Cancel`). */
+export const ENGINE_CANCEL = 'cancel'
+
+/** Прогоны, которые можно отменить («Запись» нажата ещё раз): запись в рапорт Betsy и печать из Betsy. */
+export const CANCELLABLE_RUNS = ['betsy', 'betsyPrint', 'betsyPrintPlan'] as const satisfies readonly RunTrigger[]
+
+/** Прогоны, которые работают с окнами Betsy мышью и клавиатурой: печать фиши и демонстрационная печать. */
+export const BETSY_UI_RUNS = ['betsyPrint', 'betsyPrintPlan'] as const satisfies readonly RunTrigger[]
+
+/** Работает ли прогон с окнами Betsy (окно Somasync убирается, звуки записи). */
+export const drivesBetsy = (trigger: RunTrigger | null): boolean => (BETSY_UI_RUNS as readonly (RunTrigger | null)[]).includes(trigger)
+
+/** Можно ли отменить прогон. */
+export const isCancellable = (busy: RunTrigger | null): boolean => (CANCELLABLE_RUNS as readonly (RunTrigger | null)[]).includes(busy)
 
 // ── Прогоны ─────────────────────────────────────────────────────────────────
 
 /** Что запустило прогон (подпись в журнале и в трее: `messages.trigger.*`). */
-export type RunTrigger = 'first' | 'changed' | 'tableChanged' | 'retry' | 'plan' | 'write' | 'migratePlan' | 'migrateWrite' | 'createSheets' | 'restore' | 'bridge' | 'betsy'
+export type RunTrigger = 'first' | 'changed' | 'tableChanged' | 'retry' | 'plan' | 'write' | 'migratePlan' | 'migrateWrite' | 'createSheets' | 'restore' | 'bridge' | 'betsy' | 'betsyPrint' | 'betsyPrintPlan'
 
 /** Что слушать в Firestore: документ канала копии Probe (`somascan-bells/<канал>`). */
 export interface BellConfig {
@@ -97,6 +116,8 @@ export interface RunState {
   lastRunAt: number | null
   /** Consum, запись в которые отложена (файлы открыты в редакторе): повторится при следующей проверке. */
   pending: string[]
+  /** Отмена прогона запрошена (`isCancellable`), он ещё завершается. */
+  cancelling: boolean
   bridge: BridgeState
 }
 
@@ -209,9 +230,30 @@ export interface SummaryBetsy {
   others: number
 }
 
+/**
+ * Печать фиши из Betsy (контроль качества, «Запись»): что выделено, тип и шаблон, проверки, фиша.
+ */
+export interface SummaryBetsyPrint {
+  /** Изделие («Element»). */
+  element: string
+  /** Серии диапазоном: «628:637». */
+  serie: string
+  /** Тип фиши или `null` — не пройдены проверки доски, отчёты Betsy не читались. */
+  kind: 'armat' | 'prec' | null
+  pcs: number
+  /** Шаблон Betsy («Label-Layout»); пусто — до отчётов не дошло. */
+  template: string
+  /** Фиша (имя файла) или `null` — не напечатана. */
+  file: string | null
+  /** Не пройденные проверки (печати нет). */
+  failed: Message[]
+  /** Сколько проверок пройдено. */
+  passed: number
+}
+
 /** Итог одного прогона движка (`JSON_OUT`): из него окно строит карточку журнала. */
 export interface RunSummary {
-  command: 'sync' | 'create-sheets' | 'restore' | 'bridge' | 'lab-migrate' | 'lab-read' | 'betsy-write'
+  command: 'sync' | 'create-sheets' | 'restore' | 'bridge' | 'lab-migrate' | 'lab-read' | 'betsy-write' | 'betsy-print'
   /** Запуск с записью (`--apply`). */
   applied: boolean
   /** Файлы изменены. */
@@ -257,6 +299,8 @@ export interface RunSummary {
   lab: SummaryLabEntry | null
   /** Запись в рапорт Betsy или `null`. */
   betsy: SummaryBetsy | null
+  /** Печать фиши из Betsy или `null`. */
+  print: SummaryBetsyPrint | null
 }
 
 /** Пустой итог. */
@@ -289,6 +333,7 @@ export const emptySummary = (command: RunSummary['command'], applied: boolean): 
   original: null,
   lab: null,
   betsy: null,
+  print: null,
 })
 
 // ── Журнал ──────────────────────────────────────────────────────────────────
@@ -314,8 +359,8 @@ export interface JournalEvent {
   msg: Message
 }
 
-/** Итог прогона: выполняется, записано, только план, прочитано (таблица лаборатории), без изменений, отложен или с ошибкой. */
-export type RunOutcome = 'running' | 'wrote' | 'planned' | 'read' | 'nothing' | 'deferred' | 'failed'
+/** Итог прогона: выполняется, записано, только план, прочитано (таблица лаборатории), без изменений, отложен, отменён или с ошибкой. */
+export type RunOutcome = 'running' | 'wrote' | 'planned' | 'read' | 'nothing' | 'deferred' | 'cancelled' | 'failed'
 
 /** Прогон движка. */
 export interface JournalRun {
@@ -339,9 +384,11 @@ export type JournalEntry = JournalEvent | JournalRun
 /** Итог прогона по его данным. */
 export function runOutcome(summary: RunSummary | null, code: number): RunOutcome {
   if (code === ENGINE_EXIT.deferred) return 'deferred'
+  if (code === ENGINE_EXIT.cancelled) return 'cancelled'
   if (code !== ENGINE_EXIT.ok || summary?.error) return 'failed'
   if (!summary) return 'nothing'
   if (summary.command === 'lab-read') return summary.lab ? 'read' : 'nothing'
+  if (summary.command === 'betsy-print') return summary.wrote ? 'wrote' : summary.applied || !summary.print ? 'nothing' : 'planned'
   if (summary.wrote) return 'wrote'
   if (summary.command === 'restore') return summary.restored ? 'wrote' : 'nothing'
   if (summary.applied) return 'nothing'
@@ -493,11 +540,15 @@ export interface Api {
   pickBetsy(): Promise<string | null>
   /** Проверка рапорта Betsy (`manual`) или директории рапортов — её последнего рапорта: элемент рапорта. */
   checkBetsy(source: string, manual: boolean): Promise<CheckResult>
+  /** Проверка директории, куда ложится фиша из Betsy (контроль качества): есть, папка, можно писать. */
+  checkBetsyDir(dir: string): Promise<CheckResult>
   /**
-   * «Запись» в рапорт Betsy текущего рабочего места (итог — в журнал): у лаборатории — результат «Rc decofr.» элемента
-   * рапорта в строку 6; у цеха и контроля качества пока не настроена.
+   * «Запись» текущего рабочего места после подтверждения в окне системы (итог — в журнал): у лаборатории — результат
+   * «Rc decofr.» элемента рапорта Betsy в строку 6, у контроля качества — печать фиши из Betsy; у цеха пока нет.
    */
   writeBetsy(): Promise<ActionResult>
+  /** Отмена идущей «Записи» или печати из Betsy (`isCancellable`): прогон остановится на ближайшем шаге. */
+  cancelWrite(): Promise<ActionResult>
   /** Подпись рабочего места для превью или `null`, если не выбрана. */
   signature(place: Workplace): Promise<SignatureImage | null>
   /** Выбор изображения подписи (PNG с прозрачным фоном). @returns `null` — выбор отменён. */

@@ -94,7 +94,7 @@ export class Journal {
     run.outcome = outcome
     run.summary = summary
     run.finishedAt = Date.now()
-    this.write(outcome === 'failed' ? 'err' : outcome === 'deferred' ? 'warn' : 'ok', this.text(runHeadline(run)) + (summary?.error ? `: ${this.text(summary.error)}` : ''))
+    this.write(outcome === 'failed' ? 'err' : outcome === 'deferred' || outcome === 'cancelled' ? 'warn' : 'ok', this.text(runHeadline(run)) + (summary?.error ? `: ${this.text(summary.error)}` : ''))
     this.notify(run)
   }
 

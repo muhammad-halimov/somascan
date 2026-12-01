@@ -74,23 +74,23 @@ test('бэкапы под одной меткой, список и откат', 
   assert.throws(() => Backups.restore('2020-01-01T00-00-00-000Z', [s, p]), /Нет копий для метки/)
 })
 
-test('бэкапы по рабочим местам: backup/Atelier/<таблица>, backup/Laborator, backup/Calitate', () => {
+test('бэкапы по рабочим местам: backup/Atelier/<таблица>, backup/Laborator; документы Betsy — backup/Betsy', () => {
   const dir = tmp()
   const tables: BackupFile[] = [
     { file: path.join(dir, 'Consum otel.xlsx'), kind: 'consum' },
     { file: path.join(dir, 'Probe otel.xlsx'), kind: 'probe' },
     { file: path.join(dir, 'Sarjele din elemente.xlsx'), kind: 'sarjele' },
     { file: path.join(dir, 'Laborator.xlsx'), kind: 'laborator' },
-    { file: path.join(dir, 'Calitate.xlsx'), kind: 'calitate' },
+    { file: path.join(dir, 'Betsy report.docx'), kind: 'betsy' },
   ]
   for (const t of tables) fs.writeFileSync(t.file, t.kind)
   new Backups(30).save(tables, '2026-11-15T10-00-00-000Z')
   const list = (...parts: string[]) => fs.readdirSync(path.join(dir, 'backup', ...parts))
-  assert.deepEqual(list().sort(), ['Atelier', 'Calitate', 'Laborator'])
+  assert.deepEqual(list().sort(), ['Atelier', 'Betsy', 'Laborator'])
   assert.deepEqual(list('Atelier').sort(), ['Consum', 'Probe', 'Sarjele'])
   assert.deepEqual(list('Atelier', 'Consum'), ['2026-11-15T10-00-00-000Z_Consum otel.xlsx'])
   assert.deepEqual(list('Laborator'), ['2026-11-15T10-00-00-000Z_Laborator.xlsx'])
-  assert.deepEqual(list('Calitate'), ['2026-11-15T10-00-00-000Z_Calitate.xlsx'])
+  assert.deepEqual(list('Betsy'), ['2026-11-15T10-00-00-000Z_Betsy report.docx'])
 })
 
 test('копии прежних версий (общая папка backups) видны в списке и годятся для отката', () => {

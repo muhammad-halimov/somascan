@@ -67,24 +67,36 @@ Tabs at the top of Home (the selected one is remembered): **Atelier**, **Laborat
 
 | | Atelier | Laborator | Calitate |
 |---|---|---|---|
-| Tables | Consum, Sarjele, Probe | Laborator.xlsx (coefficient table) | Calitate.xlsx (no processing yet) |
+| Tables | Consum, Sarjele, Probe | Laborator.xlsx (coefficient table) | none (works with Betsy only) |
 | Storage | this computer, network drive, Google Drive, Devices | this computer, network drive | this computer, network drive |
 | Links, rules, manual links | yes | no | no |
 | Signature (Advanced) | coordinating engineer | lab technician | inspector |
-| Watching (Start) | Consum → Sarjele and Probe | reading the latest entry of Laborator.xlsx | not yet |
-| “Write” (next to Start) | not set up yet | Rc decofr., Data and the signature into row 6 of the Betsy report | not set up yet |
+| Watching (Start) | Consum → Sarjele and Probe | reading the latest entry of Laborator.xlsx | Betsy view: the selection on the board goes to the journal |
+| “Write” (next to Start, and in the tray after Start) | not set up yet | Rc decofr., Data and the signature into row 6 of the Betsy report | printing the product sheet of the Betsy selection to DOCX (Windows) |
 | Migration | IDs of Sarjele blocks | Nr.bul. and Data into their own columns | no |
-| Table check in Storage | sheets: Decont Lunar, the year sheet, project sheets | header: Rc decofr., Nr.bul., Data (table split) | the file exists and reads |
+| Table check in Storage | sheets: Decont Lunar, the year sheet, project sheets | header: Rc decofr., Nr.bul., Data (table split) | — (only the folder where the sheet goes) |
 
-Laborator and Calitate have their own storage and table; the network drive account and location are shared. The workplace cannot change while watching. “Write to files” exists only for Atelier: Laborator only reads its table.
+Laborator and Calitate have their own storage (Laborator also its table); the network drive account and location are shared. The workplace cannot change while watching. “Write to files” exists only for Atelier: Laborator only reads its table.
 
 **Laborator watching** (`engine/laborator/LaboratorReader.ts`): on Start and on every change of `Laborator.xlsx` the table is copied to `backup/Laborator` (always, although it is not changed), then the journal gets the latest entry — the bottom row below the header with “Rc decofr.”, “Nr.bul.” or “Data” filled (pre-filled rows below without results are skipped) — and the lab technician’s signature. A table in the old layout (not split by the migration) is an error with a hint. Once — Advanced → “Read the table”.
 
-**Betsy report** (Home → “Write” next to Start, in every workplace; for now only Laborator writes — after a confirmation in a system dialog that names the report or folder; Atelier and Calitate report that it is not set up yet; `engine/betsy/`, `engine/laborator/LabMatch.ts`): the report is the one chosen manually or the latest `.docx` in the Betsy reports folder (Storage). Betsy builds the page from positioned frames, so the fields are found by position: the value right of “COD ELEMENT”, “Serie”, “PROIECT NR”, “TURNAT LA”; row 6 is the frames at the height of “a)Rezistenta betonului la decofrare…” under the “Data” and “Semnatura” headers.
+**Betsy report** (Home → “Write” next to Start or the tray; Laborator — after a confirmation in a system dialog that names the report or folder; Atelier reports that it is not set up yet; `engine/betsy/`, `engine/laborator/LabMatch.ts`): the report is the one chosen manually or the latest `.docx` in the Betsy reports folder (Storage). Betsy builds the page from positioned frames, so the fields are found by position: the value right of “COD ELEMENT”, “Serie”, “PROIECT NR”, “TURNAT LA”; row 6 is the frames at the height of “a)Rezistenta betonului la decofrare…” under the “Data” and “Semnatura” headers.
 
 - **Laborator row:** the same element — “COD ELEMENT” (`PO08-TIP1`) is the end of “Denum elem. pref.” plus “Simbol Element Prefabricat” (`PREDALE POD PO 08` + `TIP 1`; spaces, hyphens and dots are ignored); “Rc decofr.”, “Nr.bul.” and “Data” filled in (empty and unsplit rows are skipped); the result “Data” not later than “TURNAT LA” and not earlier than 3 working days before it — weekends are not counted (`shared/workdays.ts`; “Data turn. elem.” is not used). Of several rows the best one is taken: with the report series in “Seria elem Prefabricat” (`92/8752-P-1-628÷650`), then with the report project number, then the latest “Data”.
 - **Row 6:** the strength replaces the dots before “N/mm2”, the date goes to “Data” (`03/11/2026`), the lab technician’s signature — as an image in “Semnatura” (fitted to the cell, centered). Writing again replaces what was written; the rest of the report does not change.
 - **Safety:** both files are copied first — the table to `backup/Laborator` (it is not changed), the report to `backup/Betsy` next to it; a report open in Word or saved during the run is not written; the new file is checked before and after replacing. No such row in the table — an error with the code and the “Data” range searched; a series not found in the chosen row — a warning.
+
+**Printing from Betsy** (Calitate; “Write” → system confirmation; `engine/betsy/print/`, Windows only): the cells selected on the Betsy board are checked and printed to DOCX; Betsy is only read.
+
+- **Driver** (`windows/`): C# in Windows PowerShell 5.1 with the same COM UI Automation as pywinauto, built once in the temporary folder (for Calitate — in the background at launch); named pipe, keys via `SendInput`. Nothing to install.
+- **Start of printing:** cursor to the screen centre, then straight to the Print button; the operator’s mouse is locked until the end (Esc cancels); the Somasync window is hidden until the result; Betsy is restored and brought to the front.
+- **Checks** (`SelectionChecks.ts`; any failure — no printing): board — Pcs ≥ 1, selected cells = Pcs, all green (`BoardColors.ts`), not covered — right after the board snapshot, before the reports; Reinforcement order — rows = Pcs, the same Project No, Element, Description, PlasaKG, LaminatKG, ToronKG; Production order — rows = Pcs, the same Project Name, Element, Description, C1, Vol, Element as in Reinforcement order, “Sr No” without repeats, consecutive, one batch (“of N”).
+- **Printing** (`BetsyUi.ts`; Betsy names, waits, pauses — `BetsySpec.ts`): template by ToronKG (> 0 — “…Prec TM”, otherwise “…Armat TM”) → Print label → Preview → Export Document ▸ DOCX File (hover; a click exports to PDF) → Save As (the path is set as the field value) → “No” to “open the file?” → Preview closed.
+- **The sheet** (`FisaDocx.ts`): `Betsy report 01.12.2026-14.05.33 3f9a1c.docx` in the reports folder (time with dots — Windows forbids colons; Betsy saves `Betsy report 3f9a1c.docx`, the program renames it); first element kept, series as a range (`628:637`), DoP removed; matched against the selection first; copy — `backup/Betsy`.
+- **Watchdog:** every step has a time limit, as in `run.py`; “Details” shows each step’s duration.
+- **Cancel:** “Write” → “Cancel” (tray — “Cancel writing”, while printing — Esc); stops at the next safe step, a pressed “Save” is finished; a Laborator write is cancelled before saving; a run not stopped in 30 s is terminated. Result — “Cancelled”.
+- **Sounds:** start, a tick while printing, end (success / cancel), a buzz on error; Advanced → System → “Writing sounds”.
+- **Start** — view only: the selection goes to the journal when it changes. Advanced → “Trial print” — checks and template without “Print label”.
 
 **Signatures** (Advanced of each workplace — coordinating engineer, lab technician, inspector; `host/SignatureService.ts`): a PNG with a transparent background; an image without transparency is rejected. Transparent margins around the signature are trimmed, an oversized image is scaled down, the copy is kept in the app data folder (`signatures/`). The preview is on a white checkered sheet in any theme. The lab technician’s signature is passed to the engine when the table is read and when writing to the Betsy report (`SIGNATURE`).
 
@@ -102,7 +114,7 @@ The tables must already exist; the app does not create them. Each storage has it
   - The tables are read with system tools, as ordinary files. If Windows already has access to the share (domain sign-in, saved credentials, open access), no account is needed in the program.
   - “Without authorization” — connection without a user name and password, with the current system account.
   - Before watching starts, the program connects the share itself if the tables on it are unavailable (for example, after a system restart).
-- **Betsy reports** — above the tables, for every workplace and storage: the reports folder (“Write” goes to its latest `.docx`) or, with “Manual” to the right of it, a specific report. The path is kept per storage (for Google Drive — a path on this computer); on the network drive it is unavailable until the share is connected. The check shows the latest report and its element (code, series, “TURNAT LA”).
+- **Betsy reports** — above the tables, for every workplace and storage: the reports folder (“Write” goes to its latest `.docx`) or, with the “Manual” switch in the section header, a specific report; for Calitate — only the folder where the printed sheet goes (the check: it exists and is writable), Calitate has no tables. The path is kept per storage (for Google Drive — a path on this computer); on the network drive it is unavailable until the share is connected. The check shows the latest report and its element (code, series, “TURNAT LA”).
 - **Google Drive** — Google account sign-in in the system browser (OAuth for desktop apps: the answer returns to `http://127.0.0.1:<port>`, PKCE; the result page is in English, closes after 5 s and the Somasync window comes to the front), a folder link and table names. Without an OAuth client, “Sign in with Google” reports that Google Drive is not set up. The tables are processed in a local copy (`<app data>/drive/<folder id>/`): only changed tables are downloaded, the same `<table>.lock` locks as in the mobile app are used, the previous version is saved to `backups` on the server. A table changed in Drive during a run is not overwritten.
 
 Google Cloud setup (one-time; the project and the consent screen are the same as for the mobile app, see its [build guide](https://github.com/muhammad-halimov/somascan/blob/main/guides/BUILD.md#google-drive-oauth-clients)):
@@ -154,7 +166,7 @@ service cloud.firestore {
 - **Projects.** A project is processed only when linked to a Sarjele sheet (Links tab) or with “Connect new projects automatically”.
 - **Heats.** “From the last one used” starts from the heat written last. Insufficient steel is shown as “— NO STOCK —” and is not written. Yellow is removed only from heats filled by the app (hidden sheet `sync-journal`).
 - **Service data.** The “ID sync” column in Consum and the “Model ID” column in Sarjele are hidden; all IDs are on the hidden sheet `sync-registry` in Sarjele.
-- **Backups** are saved next to the tables in `backup/`, each workplace in its own folder: `backup/Atelier/Consum`, `backup/Atelier/Probe`, `backup/Atelier/Sarjele`, `backup/Laborator`, `backup/Calitate`; Betsy reports — next to them in `backup/Betsy`. Restore: Advanced → “Restore from backup”, for the tables of the selected workplace. Backups of earlier versions (`backups/`) stay in the restore list.
+- **Backups** are saved next to the tables in `backup/`, each workplace in its own folder: `backup/Atelier/Consum`, `backup/Atelier/Probe`, `backup/Atelier/Sarjele`, `backup/Laborator` (Calitate has no tables — nothing to back up); Betsy documents (reports the laboratory writes to, printed product sheets) — in their own folder `backup/Betsy` next to the document, not mixed with the tables. Restore: Advanced → “Restore from backup”, for the tables of the selected workplace. Backups of earlier versions (`backups/`) stay in the restore list.
 
 ## Manual links: links.json
 
@@ -199,12 +211,12 @@ Tests run on synthetic workbooks (`tests/fixtures.ts`) and the empty log of the 
 
 ```
 src/
-  app/                  window: tabs, theme, state, Firestore listener
+  app/                  window: tabs, theme, state, Firestore listener, sounds of printing from Betsy
   features/             tabs: run (Home), storage, links, settings (Advanced)
   locales/              texts en / ro / tj / ru
   shared/               shared by window, main process and engine
-  host/                 Electron main process: settings, journal, watching, network drive, Google Drive, phones, signature
-  engine/               engine without Electron or React: planning, books, writing, lab (tags), laborator (laboratory table), betsy (Betsy reports)
+  host/                 Electron main process: settings, journal, watching, network drive, Google Drive, phones, signature, Betsy view
+  engine/               engine without Electron or React: planning, books, writing, lab (tags), laborator (laboratory table), betsy (Betsy reports, printing from Betsy)
 tests/                  checks
 ```
 
@@ -227,6 +239,10 @@ Conventions: the engine communicates only through arguments, the exit code (0 �
 | The Laborator row for the report: element code from name + symbol, “Data” within 3 working days before “TURNAT LA” | a typo in the code or a “Data” outside the window — no row (the journal shows what was searched) |
 | The network drive server check (TCP) | on macOS 15+ the app may ask for Local Network access; without it the check is skipped |
 | Writing a tag duplicates the logic of the mobile app (`engine/lab/`) | changes are made together with `features/uploads/xlsx/` in main |
+| Printing from Betsy follows the names of Betsy windows, menus and buttons (“Print”, “Label-Layout”, “Print label”, “Export Document”, “DOCX File”) and the English Betsy interface | another Betsy version or language — the step does not find the element (an error with the step, the Betsy windows in “Details”) |
+| Cell colours of the Betsy board (green, selection overlay) | another palette or theme — the cells are not recognised, the “all green” check fails |
+| Printing from Betsy moves the mouse and presses keys; the operator’s mouse is locked by a low-level input hook | the keyboard is not locked — typing during printing can make a step miss; if Windows refuses the hook, printing goes on without the lock (noted in “Details”); the lock ends with the driver process even if it crashes; with different monitor scaling Betsy must be on one monitor |
+| Betsy started as administrator | Windows blocks mouse and keyboard input from a regular program (UIPI): keys fail with a “SendInput” error, clicks are lost — Somasync must run with the same rights |
 
 ## License
 

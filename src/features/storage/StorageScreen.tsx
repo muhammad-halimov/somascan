@@ -9,7 +9,8 @@
  * Google Drive и «Устройств» нет.
  *
  * Над таблицами у всех рабочих мест и мест хранения — рапорты Betsy: директория рапортов («Запись» пишет
- * в последний рапорт в ней) или, с переключателем «Вручную» в заголовке, конкретный рапорт.
+ * в последний рапорт в ней) или, с переключателем «Вручную» в заголовке, конкретный рапорт. У контроля качества —
+ * только директория, куда ложится фиша из Betsy, и таблиц нет (`hasTables`).
  *
  * Сетевой диск: пока он не подключён (состояние проверяется при открытии и после правки сервера или папки),
  * таблицы и рапорты на нём недоступны — пути, выбор файла и проверка. Обязательные поля (сервер, учётная запись без
@@ -28,7 +29,7 @@ import { useLocale, useMessages } from '@/app/i18n'
 import { message } from '@/shared/messages'
 import { api, appInfoStore, runStore, settingsStore, useSettings, useStore } from '@/app/state'
 import type { BridgeState, CheckResult, ShareResult } from '@/shared/protocol'
-import { activeFiles, DESK_TARGETS, deskFile, deskOf, DESKS, isOneOf, MAC_VOLUMES, PASSWORD_MASK, TARGETS, uncPath, workplaceTarget, type AppSettings, type FileKind, type FileSet, type GoogleDriveSettings, type SmbSettings, type StorageTarget } from '@/shared/settings'
+import { activeFiles, betsyManual, DESK_TARGETS, hasTables, isBetsyOutput, deskFile, deskOf, DESKS, isOneOf, MAC_VOLUMES, PASSWORD_MASK, TARGETS, uncPath, workplaceTarget, type AppSettings, type FileKind, type FileSet, type GoogleDriveSettings, type SmbSettings, type StorageTarget } from '@/shared/settings'
 import './storage.css'
 
 /** Поле файла. */
@@ -142,18 +143,21 @@ function useFileChecks(rows: FileRow[], extraKey: string, enabled: boolean) {
   return { checks, run }
 }
 
+/** Что задаёт поле рапортов Betsy: директорию рапортов, рапорт вручную или директорию, куда ложится фиша. */
+type BetsyKind = 'dir' | 'file' | 'output'
+
 /**
- * Проверка рапорта Betsy: при открытии вкладки и после правки пути или флажка «Вручную» (с паузой). Пусто —
+ * Проверка рапорта Betsy: при открытии вкладки и после правки пути или переключателя «Вручную» (с паузой). Пусто —
  * без итога (рапорт необязателен); недоступно (`enabled: false`) — не проверяется. Ответ устаревшего запроса
  * отбрасывается.
  */
-function useBetsyCheck(source: string, manual: boolean, enabled: boolean) {
+function useBetsyCheck(source: string, kind: BetsyKind, enabled: boolean) {
   const [check, setCheck] = useState<FileCheck>()
   const request = useRef(0)
   const run = async () => {
     const id = ++request.current
     setCheck('busy')
-    const r = await api.checkBetsy(source, manual)
+    const r = kind === 'output' ? await api.checkBetsyDir(source) : await api.checkBetsy(source, kind === 'file')
     if (id === request.current) setCheck(r)
   }
   useEffect(() => {
@@ -165,7 +169,7 @@ function useBetsyCheck(source: string, manual: boolean, enabled: boolean) {
     const timer = window.setTimeout(() => void run(), CHECK_DELAY_MS)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `run` берёт эти же значения
-  }, [source, manual, enabled])
+  }, [source, kind, enabled])
   return { check, run }
 }
 
@@ -232,7 +236,11 @@ export function StorageScreen() {
   const target = workplaceTarget(settings)
   const files = activeFiles(settings)
   const drive = target === 'googleDrive'
-  const rows: FileRow[] = desk
+  // у контроля качества таблиц пока нет
+  const tables = hasTables(settings.workplace)
+  const rows: FileRow[] = !tables
+    ? []
+    : desk
     ? [{ id: `${desk}:${target}`, kind: desk, file: deskFile(settings, desk), index: 0 }]
     : [
         ...files.consums.map((file, index) => ({ id: `${target}:consum:${index}`, kind: 'consum' as const, file, index })),
@@ -262,11 +270,11 @@ export function StorageScreen() {
 
       {/* `key` по рабочему месту и месту хранения: при переключении формы появляются анимацией. */}
       <div key={`${settings.workplace}:${target}`} className="storage-stack anim-enter">
-        {target === 'smb' && <SmbSection smb={settings.smb} windows={platform === 'win32'} share={share} />}
+        {target === 'smb' && <SmbSection smb={settings.smb} windows={platform === 'win32'} share={share} tables={tables} />}
         {drive && <DriveAccountSection drive={settings.googleDrive} />}
         {offline && !(share.checking || share.mounting) && <Notice>{t('files.needsShare')}</Notice>}
         <BetsySection settings={settings} target={target} windows={platform === 'win32'} documents={documents} offline={offline} />
-        <FilesSection settings={settings} target={target} rows={rows} checks={checks} recheck={(r) => void run(r)} windows={platform === 'win32'} documents={documents} offline={offline} />
+        {tables && <FilesSection settings={settings} target={target} rows={rows} checks={checks} recheck={(r) => void run(r)} windows={platform === 'win32'} documents={documents} offline={offline} />}
         {!drive && !desk && <PhonesSection settings={settings} />}
       </div>
 
@@ -281,7 +289,7 @@ export function StorageScreen() {
  * обязателен, общая папка — нет), «Проверить подключение» с состоянием под ней и переключатель «Без авторизации» —
  * подключение без имени и пароля, под текущей учётной записью системы.
  */
-function SmbSection({ smb, windows, share }: { smb: SmbSettings; windows: boolean; share: ShareState }) {
+function SmbSection({ smb, windows, share, tables }: { smb: SmbSettings; windows: boolean; share: ShareState; tables: boolean }) {
   const { t } = useTranslation('storage')
   // пароль хранится только в главном процессе (зашифрованным); окно видит маску, пока пароль не нужен
   const [password, setPassword] = useState(smb.password)
@@ -324,7 +332,7 @@ function SmbSection({ smb, windows, share }: { smb: SmbSettings; windows: boolea
       </FormSection>
       )}
 
-      <FormSection title={t('smb.location')} icon={<FolderIcon />} hint={t('smb.hint')}>
+      <FormSection title={t('smb.location')} icon={<FolderIcon />} hint={tables ? t('smb.hint') : t('smb.hintReports')}>
         <Field label={t('smb.host')} required>
           <TextInput placeholder={t('smb.hostPlaceholder')} aria-required="true" className={invalid(smb.host)} value={smb.host} onChange={(host) => set({ host: host.trim() })} />
         </Field>
@@ -576,10 +584,13 @@ interface BetsySectionProps {
  */
 function BetsySection({ settings, target, windows, documents, offline }: BetsySectionProps) {
   const { t } = useTranslation('storage')
-  const { manual, dirs, files } = settings.betsy
+  const { dirs, files } = settings.betsy
+  const output = isBetsyOutput(settings.workplace)
+  const manual = betsyManual(settings)
+  const kind: BetsyKind = output ? 'output' : manual ? 'file' : 'dir'
   const value = manual ? files[target] : dirs[target]
   const locked = settings.locked.betsy
-  const { check, run } = useBetsyCheck(value, manual, !offline)
+  const { check, run } = useBetsyCheck(value, kind, !offline)
   const setValue = (v: string) => settingsStore.update({ betsy: manual ? { files: { ...files, [target]: v } } : { dirs: { ...dirs, [target]: v } } })
   const pick = async () => {
     const p = await api.pickBetsy()
@@ -587,14 +598,15 @@ function BetsySection({ settings, target, windows, documents, offline }: BetsySe
   }
   // пример: директория «Betsy» в общей папке или в «Документах», вручную — рапорт в ней
   const placeholder = examplePath(settings, target, windows, documents, BETSY_DIR, ...(manual ? [BETSY_REPORT] : []))
+  const hint = { dir: t('betsy.hint'), file: t('betsy.hintManual'), output: t('betsy.hintOutput') }[kind]
   return (
     <FormSection
       title={t('betsy.title')}
       icon={<FileIcon />}
-      hint={manual ? t('betsy.hintManual') : t('betsy.hint')}
+      hint={hint}
       action={
-        // переключатель — справа в заголовке, как переключатели «Устройств»
-        <button type="button" role="switch" aria-checked={manual} className="section-switch" title={t('betsy.manualHint')} disabled={offline || locked} onClick={() => settingsStore.update({ betsy: { manual: !manual } })}>
+        // переключатель — справа в заголовке, как переключатели «Устройств»; у директории, куда ложится фиша, его нет
+        !output && <button type="button" role="switch" aria-checked={manual} className="section-switch" title={t('betsy.manualHint')} disabled={offline || locked} onClick={() => settingsStore.update({ betsy: { manual: !manual } })}>
           <span>{t('betsy.manual')}</span>
           <Switch on={manual} />
         </button>

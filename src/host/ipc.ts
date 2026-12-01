@@ -5,7 +5,8 @@ import path from 'node:path'
 import { app, dialog, ipcMain, nativeTheme, shell, type OpenDialogOptions } from 'electron'
 import { message } from '@/shared/messages'
 import { IPC, type ActionName, type BellEvent, type InitData, type OpenTarget } from '@/shared/protocol'
-import { DESKS, isOneOf, MAC_VOLUMES, uncPath, workplaceTarget, WORKPLACES, type FileKind, type SettingsPatch, type StorageTarget, type Workplace } from '@/shared/settings'
+import { betsyManual, DESKS, isOneOf, MAC_VOLUMES, uncPath, workplaceTarget, WORKPLACES, type FileKind, type SettingsPatch, type StorageTarget, type Workplace } from '@/shared/settings'
+import { confirmBox } from './dialogs'
 import type { HostServices } from './HostServices'
 
 /** Сколько записей журнала отдавать окну при открытии. */
@@ -66,16 +67,18 @@ export function registerIpc(h: HostServices): void {
 
   ipcMain.handle(IPC.check, (_e, kind: FileKind, file?: string) => storage.check(kind, file))
 
-  // рапорты Betsy: директория (последний рапорт в ней) или, вручную, сам рапорт
+  // рапорты Betsy: директория (последний рапорт в ней; у качества — куда ложится фиша) или, вручную, сам рапорт
   ipcMain.handle(IPC.pickBetsy, () => {
     const s = settings.getSnapshot()
     const target = workplaceTarget(s)
-    const { manual, dirs, files } = s.betsy
-    if (!manual) return choose(dirs[target], target, { properties: ['openDirectory'] })
+    const { dirs, files } = s.betsy
+    if (!betsyManual(s)) return choose(dirs[target], target, { properties: ['openDirectory'] })
     return choose(files[target] ? path.dirname(files[target]) : dirs[target], target, { properties: ['openFile'], filters: [{ name: 'Word', extensions: ['docx'] }] })
   })
   ipcMain.handle(IPC.checkBetsy, (_e, source: string, manual: boolean) => storage.checkBetsy(source, manual))
-  ipcMain.handle(IPC.writeBetsy, () => sync.writeBetsy())
+  ipcMain.handle(IPC.checkBetsyDir, (_e, dir: string) => storage.checkBetsyDir(dir))
+  ipcMain.handle(IPC.writeBetsy, () => h.writeBetsy())
+  ipcMain.handle(IPC.cancelWrite, () => sync.cancelWrite())
 
   ipcMain.handle(IPC.action, (_e, name: ActionName) => {
     const { workplace } = settings.getSnapshot()
@@ -83,6 +86,8 @@ export function registerIpc(h: HostServices): void {
     if (workplace === 'laborator' && migrate) return sync.migrateLaborator(name === 'migrate-write')
     // лаборатория таблицу только читает: разовый прогон — чтение последней записи
     if (workplace === 'laborator' && name === 'plan') return sync.readLaborator('plan')
+    // контроль качества: демонстрационная печать из Betsy — проверки и шаблон без «Print label»
+    if (workplace === 'calitate' && name === 'plan') return h.besideBetsy(() => sync.printBetsy(false))
     // у контроля качества прогонов пока нет — таблицы цеха не трогаем
     if (workplace !== 'atelier') {
       const error = message('event.noRun')
@@ -106,14 +111,9 @@ export function registerIpc(h: HostServices): void {
     return r
   })
 
-  ipcMain.handle(IPC.confirm, async (_e, { title, message: text, ok, cancel }: { title: string; message: string; ok?: string; cancel?: string }) => {
-    const buttons = [ok || settings.text(message('tray.ok')), cancel || settings.text(message('tray.cancel'))]
-    // macOS не показывает заголовок окна сообщения: там вопрос — крупно, пояснение — под ним
-    const body = process.platform === 'darwin' ? { message: title, detail: text } : { message: text }
-    const options = { type: 'warning' as const, buttons, defaultId: 1, cancelId: 1, title, ...body }
-    const r = window.win ? await dialog.showMessageBox(window.win, options) : await dialog.showMessageBox(options)
-    return r.response === 0
-  })
+  ipcMain.handle(IPC.confirm, (_e, { title, message: text, ok, cancel }: { title: string; message: string; ok?: string; cancel?: string }) =>
+    confirmBox(window.win, { title, message: text, ok: ok || settings.text(message('tray.ok')), cancel: cancel || settings.text(message('tray.cancel')) }),
+  )
 
   ipcMain.handle(IPC.mountSmb, () => storage.mount())
   ipcMain.handle(IPC.smbStatus, () => storage.smb.status())

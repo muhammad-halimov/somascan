@@ -7,7 +7,8 @@
  *   sync.mjs --laborator --migrate [--apply] <Laborator.xlsx>     (миграция таблицы лаборатории, см. `laborator/`)
  *   sync.mjs --laborator --read <Laborator.xlsx>                  (последняя запись таблицы лаборатории — в журнал)
  *   sync.mjs --laborator --betsy <Laborator.xlsx> <рапорт.docx>   (результат лаборатории — в рапорт Betsy, см. `betsy/`)
- *   sync.mjs --restore [метка] --laborator|--calitate <таблица>   (откат таблицы рабочего места с одной таблицей)
+ *   sync.mjs --calitate --print [--apply] <директория рапортов>   (печать фиши из Betsy, см. `betsy/print/`)
+ *   sync.mjs --restore [метка] --laborator <таблица>   (откат таблицы лаборатории; у контроля качества таблиц нет)
  *
  * Окружение задаёт главный процесс (`host/EngineRunner`):
  *   PROJECTS_CFG   проекты программы (JSON: name, aliases, sheet, prefix, enabled, create)
@@ -37,7 +38,7 @@ export interface EngineProject {
 }
 
 /** Что делает прогон. */
-export type EngineCommand = 'sync' | 'scan' | 'create-sheets' | 'restore' | 'bridge' | 'lab-migrate' | 'lab-read' | 'betsy-write'
+export type EngineCommand = 'sync' | 'scan' | 'create-sheets' | 'restore' | 'bridge' | 'lab-migrate' | 'lab-read' | 'betsy-write' | 'betsy-print'
 
 /** Таблица рабочего места с одной таблицей (`--laborator <файл>`, `--calitate <файл>`). */
 export interface DeskTable {
@@ -63,7 +64,7 @@ export interface EngineOptions {
   desk: DeskTable | null
   /** Подпись лаборанта (PNG) или пусто. */
   signature: string
-  /** Запись в рапорт Betsy: рапорт; иначе пусто. */
+  /** Запись в рапорт Betsy — рапорт, печать фиши — директория рапортов; иначе пусто. */
   betsy: string
   projects: EngineProject[]
   autoProjects: boolean
@@ -81,7 +82,7 @@ export interface EngineOptions {
 }
 
 /** Флаги, которые не являются путями. */
-const FLAGS = new Set(['--apply', '--migrate', '--read', '--betsy', '--create-sheets', '--scan', '--bridge', ...DESKS.map((d) => `--${d}`)])
+const FLAGS = new Set(['--apply', '--migrate', '--read', '--betsy', '--print', '--create-sheets', '--scan', '--bridge', ...DESKS.map((d) => `--${d}`)])
 
 /** Рабочее место с одной таблицей по флагу `--laborator` / `--calitate` или `null`. */
 const deskFlag = (argv: readonly string[]): Desk | null => DESKS.find((d) => argv.includes(`--${d}`)) ?? null
@@ -150,6 +151,7 @@ export function parseEngineOptions(argv: readonly string[], env: NodeJS.ProcessE
   }
   if (desk) {
     const [file = '', betsy = ''] = argv.filter((a) => !FLAGS.has(a))
+    if (argv.includes('--print')) return { ...base, command: 'betsy-print', consum: '', sarjele: '', probe: '', restore: null, copy: '', desk: { kind: desk, file: '' }, betsy: file }
     if (argv.includes('--betsy')) return { ...base, command: 'betsy-write', consum: '', sarjele: '', probe: '', restore: null, copy: '', desk: { kind: desk, file }, betsy }
     const command: EngineCommand = argv.includes('--read') ? 'lab-read' : 'lab-migrate'
     return { ...base, command, consum: '', sarjele: '', probe: '', restore: null, copy: '', desk: { kind: desk, file } }

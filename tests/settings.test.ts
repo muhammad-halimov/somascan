@@ -19,6 +19,8 @@ test('испорченное поле не сбрасывает остальны
   assert.deepEqual(s.files.local.consums, [''], 'хотя бы одно поле Consum')
   assert.deepEqual(s.files.smb, { consums: [''], sarjele: '', probe: '' })
   assert.equal(s.guardOpenFiles, true, 'новая настройка — включена по умолчанию')
+  assert.equal(s.sounds, true, 'звуки записи — включены по умолчанию')
+  assert.equal(parseSettings({ sounds: false }).sounds, false)
 })
 
 test('проекты без имени отбрасываются, недостающие поля дополняются', () => {

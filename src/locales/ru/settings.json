@@ -3,7 +3,7 @@
     "title": "Таймер",
     "hint": "Как часто проверять, не изменился ли Consum.",
     "hint_laborator": "Как часто проверять, не изменился ли Laborator.xlsx.",
-    "hint_calitate": "Как часто проверять, не изменился ли Calitate.xlsx.",
+    "hint_calitate": "Как часто смотреть, что выделено в Betsy.",
     "interval": "Интервал проверки",
     "settle": "Пауза после изменения файла",
     "seconds": "{{n}} с"
@@ -32,18 +32,21 @@
   "backups": {
     "title": "Резервные копии",
     "keep": "Хранить копии таблиц",
+    "keep_calitate": "Хранить копии фиш",
     "days": "{{count}} дн.",
     "hint": "Копии — в папке «backup/Atelier» рядом с таблицами.",
     "hint_laborator": "Копии — в папке «backup/Laborator» рядом с таблицей.",
-    "hint_calitate": "Копии — в папке «backup/Calitate» рядом с таблицей."
+    "hint_calitate": "Копии фиш — в «backup/Betsy» рядом с ними."
   },
   "actions": {
     "title": "Действия",
     "hint": "Результат — в журнале на главной вкладке.",
     "plan": "Демонстрационный прогон",
     "plan_laborator": "Прочитать таблицу",
+    "plan_calitate": "Демонстрационная печать",
     "planHint": "Показать план, ничего не записывать",
     "planHint_laborator": "Последняя запись Laborator.xlsx — в журнал, с копией",
+    "planHint_calitate": "Проверки и шаблон в Betsy, без «Print label»",
     "write": "Фактический прогон",
     "writeHint": "Записать в Sarjele и Probe, с копией",
     "migratePlan": "Демонстрационная миграция",
@@ -55,7 +58,6 @@
     "guard": "Не писать в открытые файлы",
     "guardHint": "Пока Sarjele или Probe открыт, запись ждёт",
     "guardHint_laborator": "Пока Laborator.xlsx открыт, запись ждёт",
-    "guardHint_calitate": "Пока Calitate.xlsx открыт, запись ждёт",
     "guardUnlock": "Открыть замок: изменить настройку",
     "guardLock": "Закрыть настройку замком",
     "autoProjects": "Новые проекты подключать сами",
@@ -92,7 +94,9 @@
     "startMinimized": "Запускать свёрнутым",
     "startMinimizedHint": "Окно не открывается, программа сразу в трее",
     "tray": "Сворачивать в трей",
-    "trayHint": "Закрытие окна не останавливает слежение"
+    "trayHint": "Закрытие окна не останавливает слежение",
+    "sounds": "Звуки записи",
+    "soundsHint": "Начало, ход и конец печати из Betsy"
   },
   "about": {
     "title": "О приложении",

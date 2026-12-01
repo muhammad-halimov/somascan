@@ -3,7 +3,8 @@
  *
  *   цех          — каждый Consum: изменился — прогон синхронизации по нему;
  *   лаборатория  — таблица коэффициентов (`Laborator.xlsx`): изменилась — чтение последней записи (`readLaborator`);
- *   качество     — пока следить не за чем: слежение не включается.
+ *   качество     — режим просмотра Betsy (`betsy`, см. `BetsyObserver`): выделение на доске — в журнал, в Betsy
+ *                  ничего не нажимается; таблиц нет.
  *
  * Изменился — пауза `settleSec` (редактор дописывает файл), затем прогон.
  * Отложенная запись (`pending`: файл был открыт в редакторе) повторяется, когда замки редакторов исчезнут.
@@ -22,7 +23,7 @@
  * Прогон запускают только изменения Consum: правки Sarjele или Probe сами прогон не запускают.
  */
 import path from 'node:path'
-import { message } from '@/shared/messages'
+import { message, type Message } from '@/shared/messages'
 import type { ActionResult, RunTrigger } from '@/shared/protocol'
 import { deskFile, deskOf } from '@/shared/settings'
 import { fileStamp, openInEditor } from './files'
@@ -42,6 +43,14 @@ export interface BridgeTick {
   tick(): Promise<void>
 }
 
+/** Просмотр Betsy (контроль качества): начало, проверка, конец. */
+export interface BetsyWatch {
+  /** @returns Почему следить нельзя или `null`. */
+  start(): Promise<Message | null>
+  tick(): Promise<void>
+  stop(): void
+}
+
 /** Пауза. */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -59,6 +68,8 @@ export class ConsumWatcher {
   remote: RemoteConsums | null = null
   /** Мост с телефонами (задаёт `HostServices`). */
   bridge: BridgeTick | null = null
+  /** Просмотр Betsy у контроля качества (задаёт `HostServices`). */
+  betsy: BetsyWatch | null = null
   /** Идёт проверка. */
   private ticking = false
   /** Просили проверить сейчас, пока шла проверка: следующая — сразу после неё. */
@@ -85,16 +96,15 @@ export class ConsumWatcher {
     return this.settings.getSnapshot().workplace === 'atelier'
   }
 
+  /** Контроль качества: вместо таблиц — просмотр Betsy. */
+  private get calitate(): boolean {
+    return this.settings.getSnapshot().workplace === 'calitate'
+  }
+
   /** Включает слежение. */
   async start(): Promise<ActionResult> {
     if (this.watching) return { ok: true }
-    if (this.settings.getSnapshot().workplace === 'calitate') {
-      const error = message('event.noRun')
-      this.journal.event('warn', error)
-      this.settings.update({ running: false })
-      return { ok: false, error }
-    }
-    const bad = await this.sync.readyToRead()
+    const bad = !this.calitate ? await this.sync.readyToRead() : this.betsy ? await this.betsy.start() : message('event.noRun')
     if (bad) {
       this.journal.event('err', bad)
       this.settings.update({ running: false })
@@ -104,10 +114,11 @@ export class ConsumWatcher {
     this.watching = true
     this.settings.update({ running: true })
     this.sync.patch({ status: 'watching', nextCheckAt: null })
-    const watch = this.atelier ? (s.write ? 'event.watchWrite' : 'event.watchDry') : 'event.watchLab'
+    const watch = this.atelier ? (s.write ? 'event.watchWrite' : 'event.watchDry') : this.calitate ? 'event.watchBetsy' : 'event.watchLab'
     this.journal.event('info', message(watch, { seconds: s.intervalSec }))
     this.lastSnap = await this.snapAll()
-    await this.runOnce('first')
+    if (this.calitate) await this.betsy?.tick()
+    else await this.runOnce('first')
     if (this.watching) this.scheduleNext()
     else this.finishStop() // «Стоп» нажали во время первого прогона
     return { ok: true }
@@ -157,6 +168,7 @@ export class ConsumWatcher {
   halt(): void {
     this.watching = false
     if (this.timer) clearTimeout(this.timer)
+    this.betsy?.stop()
   }
 
   /** Таблицы, за которыми следим: Consum цеха или таблица лаборатории. */
@@ -194,9 +206,11 @@ export class ConsumWatcher {
     else this.finishStop()
   }
 
-  /** Сравнивает таблицы со снимком, запускает прогоны, затем (у цеха) мост с телефонами. */
+  /** Сравнивает таблицы со снимком, запускает прогоны, затем (у цеха) мост с телефонами; у качества — просмотр Betsy. */
   private async check(): Promise<void> {
     this.sync.patch({ lastCheckAt: Date.now() })
+    // идёт печать из Betsy — доску не трогаем
+    if (this.calitate) return this.sync.getSnapshot().busy ? undefined : this.betsy?.tick()
     const atelier = this.atelier
     if (atelier && this.remote?.active() && !this.sync.getSnapshot().busy) await this.remote.refreshConsums()
     if (!this.watching) return
@@ -241,6 +255,7 @@ export class ConsumWatcher {
   /** Завершение остановки (после прогона, который шёл в момент «Стоп»). */
   private finishStop(): void {
     if (this.watching) return
+    this.betsy?.stop()
     this.sync.patch({ status: 'idle', nextCheckAt: null })
     this.journal.event('info', message('event.watchStopped'))
   }

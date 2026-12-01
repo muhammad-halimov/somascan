@@ -161,7 +161,8 @@ export interface DeskSettings {
 /**
  * Рапорты Betsy (`engine/betsy`): папка рапортов — пишется последний рапорт в ней — или (`manual`) рапорт,
  * выбранный вручную. Свои у каждого места хранения (на сетевом диске — путь в общей папке; у Google Drive —
- * путь на этом компьютере), общие у рабочих мест.
+ * путь на этом компьютере), общие у рабочих мест. У контроля качества (`BETSY_OUTPUTS`) папка — куда ложится
+ * напечатанная из Betsy фиша: «Вручную» у него нет.
  */
 export interface BetsySettings {
   /** Рапорт выбран вручную (иначе — последний в папке). */
@@ -221,6 +222,8 @@ export interface AppSettings {
   startMinimized: boolean
   /** Не писать в файлы, открытые в Excel / ONLYOFFICE / LibreOffice (запись откладывается). */
   guardOpenFiles: boolean
+  /** Звуки записи из Betsy: начало, такт, пока идёт, конец (`app/runSounds`). */
+  sounds: boolean
   /**
    * Мост с телефонами: телефоны пишут бирки в копию Probe в Google Drive (папка и имя файла — как у места хранения
    * Google Drive), программа переносит их в Probe (`host/PhoneBridge`). Только когда таблицы не в Google Drive.
@@ -264,6 +267,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   trayMinimize: true,
   startMinimized: false,
   guardOpenFiles: true,
+  sounds: true,
   bridge: true,
   firestore: { enabled: false, projectId: '', apiKey: '' },
 }
@@ -307,14 +311,36 @@ export function workplaceTarget(s: AppSettings, workplace: Workplace = s.workpla
 }
 
 /** Рабочие места, у которых «Запись» пишет в рапорт Betsy; у остальных она пока не настроена. */
-export const BETSY_WRITERS = ['laborator'] as const satisfies readonly Workplace[]
-/** Пишет ли «Запись» рабочего места в рапорт Betsy. */
+export const BETSY_WRITERS = ['laborator', 'calitate'] as const satisfies readonly Workplace[]
+/**
+ * Есть ли у рабочего места «Запись»: лаборатория пишет результат в строку 6 рапорта, контроль качества печатает
+ * фишу из Betsy в директорию рапортов.
+ */
 export const canWriteBetsy = isOneOf(BETSY_WRITERS)
 
-/** Рапорт Betsy или папка рапортов рабочего места (`manual` — рапорт); пусто — не задано. */
+/** Рабочие места, у которых директория рапортов — куда ложится рапорт (печать из Betsy): «Вручную» у них нет. */
+export const BETSY_OUTPUTS = ['calitate'] as const satisfies readonly Workplace[]
+/** Директория рапортов рабочего места — куда ложится рапорт. */
+export const isBetsyOutput = isOneOf(BETSY_OUTPUTS)
+
+/** Рабочие места без таблиц в «Хранилище»: контроль качества пока работает только с Betsy. */
+export const TABLELESS = ['calitate'] as const satisfies readonly Workplace[]
+/** Есть ли у рабочего места таблицы. */
+export const hasTables = (workplace: Workplace): boolean => !isOneOf(TABLELESS)(workplace)
+/** Рабочее место без таблиц: копировать и откатывать у него нечего. */
+export type TablelessDesk = (typeof TABLELESS)[number]
+/** Рабочее место с одной таблицей, у которого таблица есть (лаборатория). */
+export type TableDesk = Exclude<Desk, TablelessDesk>
+/** Есть ли у рабочего места с одной таблицей таблица. */
+export const isTableDesk = (desk: Desk): desk is TableDesk => hasTables(desk)
+
+/** Выбран ли рапорт вручную (у рабочих мест, куда рапорт ложится, — никогда). */
+export const betsyManual = (s: AppSettings, workplace: Workplace = s.workplace): boolean => s.betsy.manual && !isBetsyOutput(workplace)
+
+/** Рапорт Betsy или директория рапортов рабочего места (`betsyManual` — рапорт); пусто — не задано. */
 export function betsySource(s: AppSettings, workplace: Workplace = s.workplace): string {
   const target = workplaceTarget(s, workplace)
-  return s.betsy.manual ? s.betsy.files[target] : s.betsy.dirs[target]
+  return betsyManual(s, workplace) ? s.betsy.files[target] : s.betsy.dirs[target]
 }
 
 /** Разбирает рапорты Betsy. */
@@ -401,6 +427,7 @@ export function parseSettings(raw: unknown, defaults: AppSettings = DEFAULT_SETT
     trayMinimize: readBoolean(src, 'trayMinimize', defaults.trayMinimize),
     startMinimized: readBoolean(src, 'startMinimized', defaults.startMinimized),
     guardOpenFiles: readBoolean(src, 'guardOpenFiles', defaults.guardOpenFiles),
+    sounds: readBoolean(src, 'sounds', defaults.sounds),
     bridge: readBoolean(src, 'bridge', defaults.bridge),
     firestore: {
       enabled: readBoolean(firestore, 'enabled', defaults.firestore.enabled),

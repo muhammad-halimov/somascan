@@ -18,20 +18,15 @@
   "stop": "Stop",
   "write": "Write",
   "writeHint": "Write to the Betsy report",
-  "writeConfirm": {
-    "title": "Write to the Betsy report?",
-    "dir": "Rc decofr., Data and the lab technician’s signature will be written to row 6 of the latest report in {{path}}. A copy of the report is kept in backup/Betsy.",
-    "file": "Rc decofr., Data and the lab technician’s signature will be written to row 6 of the report {{path}}. A copy of the report is kept in backup/Betsy.",
-    "ok": "Write",
-    "cancel": "Cancel"
-  },
-  "noWatch": "Watching is not set up for Quality yet.",
+  "writeHint_laborator": "Write the laboratory result to the Betsy report",
+  "writeHint_calitate": "Print the product sheet of the Betsy selection",
+  "cancel": "Cancel",
+  "cancelHint": "Cancel writing: it stops at the next safe step",
   "mode": {
     "title": "Mode",
     "write": "Write to files",
     "writeOn": "Writes to Sarjele, Probe and Consum, with a backup.",
-    "writeOff": "Trial mode: files stay unchanged.",
-    "lockedWhileRunning": "Mode and workplace can be changed only while stopped."
+    "writeOff": "Trial mode: files stay unchanged."
   },
   "journal": {
     "title": "Journal",
@@ -47,10 +42,12 @@
       "read": "Read",
       "nothing": "No changes",
       "deferred": "Postponed",
+      "cancelled": "Cancelled",
       "failed": "Error"
     },
     "running": "Reading files and calculating…",
     "crashed": "The engine stopped with an error — see the details below.",
+    "cancelled": "Cancelled: nothing was written.",
     "details": "Details",
     "hideDetails": "Hide details",
     "more": "{{n}} more",
@@ -116,6 +113,14 @@
     "betsyElement": "Element {{code}} · series {{serie}} · TURNAT LA {{cast}}",
     "betsyLab": "Laboratory table: row {{row}}, Nr.bul. {{bulletin}}",
     "betsyOthers": "{{n}} more rows matched",
-    "nothingBetsy": "Nothing was written to the report."
+    "nothingBetsy": "Nothing was written to the report.",
+    "print": "Print from Betsy",
+    "printElement": "{{element}} · series {{serie}} · {{pcs}} pcs · {{kind}}",
+    "printBoard": "Selected on the board: {{pcs}} — the Betsy reports were not opened",
+    "printTemplate": "Template: {{template}}",
+    "printFile": "Sheet: {{file}}",
+    "printPassed": "Checks passed: {{n}}",
+    "printFailed": "Checks failed: {{n}}",
+    "nothingPrint": "Nothing was printed."
   }
 }

@@ -10,6 +10,7 @@
     "account": "Cont",
     "location": "Locație",
     "hint": "Folderul partajat e opțional. Tabelele — mai jos, cu pictograma de folder.",
+    "hintReports": "Folderul partajat este opțional. Alegeți folderul rapoartelor mai jos cu pictograma dosarului.",
     "host": "Server",
     "hostPlaceholder": "server, 10.0.0.5 sau 10.0.0.5:445",
     "share": "Folder partajat",
@@ -54,7 +55,8 @@
     "unlock": "Deblocați calea rapoartelor pentru editare",
     "lock": "Blocați calea rapoartelor",
     "hint": "„Scriere” — în cel mai recent raport din folder.",
-    "hintManual": "„Scriere” — în raportul ales."
+    "hintManual": "„Scriere” — în raportul ales.",
+    "hintOutput": "„Scriere” pune aici fișa din Betsy."
   },
   "files": {
     "title": "Tabele",

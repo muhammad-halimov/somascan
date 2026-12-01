@@ -1,12 +1,12 @@
 /**
- * Значок в трее (в строке меню на macOS): состояние, «Старт / Стоп», режим записи, последние записи журнала.
+ * Значок в трее (в строке меню на macOS): состояние, «Старт / Стоп», «Запись», режим записи, последние записи журнала.
  * Тексты — на языке интерфейса. Меню перестраивается не чаще раза в 250 мс.
  */
 import path from 'node:path'
 import { app, Menu, nativeImage, shell, Tray, type MenuItemConstructorOptions, type NativeImage } from 'electron'
 import { message, runHeadline, triggerMessage, type MessageCode } from '@/shared/messages'
-import type { JournalEntry } from '@/shared/protocol'
-import { LOCALES } from '@/shared/settings'
+import { isCancellable, type JournalEntry } from '@/shared/protocol'
+import { canWriteBetsy, LOCALES } from '@/shared/settings'
 import type { AppPaths } from './AppPaths'
 import type { Journal } from './Journal'
 import type { MainWindow } from './MainWindow'
@@ -22,6 +22,10 @@ const LINE_CHARS = 56
 export interface TrayActions {
   start(): void
   stop(): void
+  /** «Запись» (с подтверждением в окне системы). */
+  write(): void
+  /** Отмена идущей «Записи». */
+  cancelWrite(): void
 }
 
 /** Значок и меню трея. */
@@ -112,7 +116,7 @@ export class TrayMenu {
     if (run.status === 'stopping') return this.t('stopping')
     if (run.busy) return this.t('busy', { what: this.settings.text(triggerMessage(run.busy)) })
     const { write, workplace } = this.settings.getSnapshot()
-    if (run.status === 'watching') return this.t(workplace !== 'atelier' ? 'watchingLab' : write ? 'watchingWrite' : 'watchingDry')
+    if (run.status === 'watching') return this.t(workplace === 'calitate' ? 'watchingBetsy' : workplace === 'laborator' ? 'watchingLab' : write ? 'watchingWrite' : 'watchingDry')
     return this.t('idle')
   }
 
@@ -130,9 +134,10 @@ export class TrayMenu {
     const stopping = run.status === 'stopping'
     const { language, workplace, write } = this.settings.getSnapshot()
     const locale = LOCALES[language]
-    // как на «Главной»: запись — только у цеха, у контроля качества слежения пока нет
+    // как на «Главной»: режим записи — только у цеха, «Запись» — у рабочих мест, где она есть
     const atelier = workplace === 'atelier'
-    const idle = workplace === 'calitate'
+    // идёт «Запись» — пункт её отменяет
+    const writing = isCancellable(run.busy)
     const recent = this.journal.entries.slice(-RECENT_ENTRIES).reverse()
     const hhmm = (t: number) => new Date(t).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     const template: MenuItemConstructorOptions[] = [
@@ -140,7 +145,10 @@ export class TrayMenu {
       { label: this.statusText(), enabled: false },
       ...(run.pending.length ? [{ label: this.t('pending', { files: run.pending.map((f) => path.basename(f)).join(', ') }), enabled: false }] : []),
       { type: 'separator' },
-      { label: on || stopping ? this.t('stop') : this.t('start'), enabled: !stopping && (on || !idle), click: () => (on ? this.actions.stop() : this.actions.start()) },
+      { label: on || stopping ? this.t('stop') : this.t('start'), enabled: !stopping, click: () => (on ? this.actions.stop() : this.actions.start()) },
+      writing
+        ? { label: this.t(run.cancelling ? 'cancellingWrite' : 'cancelWrite'), enabled: !run.cancelling, click: () => this.actions.cancelWrite() }
+        : { label: this.t('betsyWrite'), enabled: canWriteBetsy(workplace) && !run.busy, click: () => this.actions.write() },
       ...(atelier ? [{ label: this.t('write'), type: 'checkbox' as const, checked: write, enabled: !on && !stopping, click: (item: Electron.MenuItem) => this.settings.update({ write: item.checked }) }] : []),
       { type: 'separator' },
       { label: this.t('journal'), enabled: false },

@@ -3,7 +3,7 @@
     "title": "Timer",
     "hint": "How often to check whether Consum has changed.",
     "hint_laborator": "How often to check whether Laborator.xlsx has changed.",
-    "hint_calitate": "How often to check whether Calitate.xlsx has changed.",
+    "hint_calitate": "How often to look at what is selected in Betsy.",
     "interval": "Check interval",
     "settle": "Pause after the file changes",
     "seconds": "{{n}} s"
@@ -32,18 +32,21 @@
   "backups": {
     "title": "Backups",
     "keep": "Keep table backups for",
+    "keep_calitate": "Keep sheet backups",
     "days": "{{count}} d",
     "hint": "Backups go to the “backup/Atelier” folder by the tables.",
     "hint_laborator": "Backups go to the “backup/Laborator” folder by the table.",
-    "hint_calitate": "Backups go to the “backup/Calitate” folder by the table."
+    "hint_calitate": "Sheet backups go to “backup/Betsy” next to them."
   },
   "actions": {
     "title": "Actions",
     "hint": "Results appear in the journal on the Home tab.",
     "plan": "Trial run",
     "plan_laborator": "Read the table",
+    "plan_calitate": "Trial print",
     "planHint": "Show the plan, write nothing",
     "planHint_laborator": "The latest entry of Laborator.xlsx — to the journal, with a backup",
+    "planHint_calitate": "Checks and template in Betsy, without “Print label”",
     "write": "Actual run",
     "writeHint": "Write to Sarjele and Probe, with a backup",
     "migratePlan": "Trial migration",
@@ -55,7 +58,6 @@
     "guard": "Do not write to open files",
     "guardHint": "While Sarjele or Probe is open, the write waits",
     "guardHint_laborator": "While Laborator.xlsx is open, the write waits",
-    "guardHint_calitate": "While Calitate.xlsx is open, the write waits",
     "guardUnlock": "Open the lock to change this setting",
     "guardLock": "Lock this setting",
     "autoProjects": "Connect new projects automatically",
@@ -92,7 +94,9 @@
     "startMinimized": "Start minimized",
     "startMinimizedHint": "No window opens, the app goes straight to the tray",
     "tray": "Minimize to tray",
-    "trayHint": "Closing the window does not stop watching"
+    "trayHint": "Closing the window does not stop watching",
+    "sounds": "Writing sounds",
+    "soundsHint": "Start, progress and end of printing from Betsy"
   },
   "about": {
     "title": "About",

@@ -2,7 +2,8 @@
  * Журнал на главной: события программы одной строкой и карточки прогонов.
  *
  * Карточка прогона — что запустило, по какому файлу, итог (записано / только план / прочитано / изменений нет /
- * отложено / ошибка) и по разделам: последняя запись таблицы лаборатории, запись в рапорт Betsy, бирки с телефонов, перенесённые в Probe,
+ * отложено / ошибка) и по разделам: последняя запись таблицы лаборатории, запись в рапорт Betsy, печать фиши из Betsy
+ * (и не пройденные проверки), бирки с телефонов, перенесённые в Probe,
  * разделённые колонки таблицы лаборатории, блоки Sarjele, ID, закраска плавок в Probe, нехватка стали, что требует
  * внимания, проверка после записи, бэкап. «Подробно» — технический вывод движка (он же в `log.txt`).
  */
@@ -20,7 +21,7 @@ import type { JournalEntry, JournalEvent, JournalRun, RunOutcome, RunSummary } f
 const SHOWN = 5
 
 /** Цвет итога прогона. */
-const OUTCOME_TONE: Record<RunOutcome, StatusTone> = { running: 'info', wrote: 'success', planned: 'info', read: 'success', nothing: 'neutral', deferred: 'attention', failed: 'danger' }
+const OUTCOME_TONE: Record<RunOutcome, StatusTone> = { running: 'info', wrote: 'success', planned: 'info', read: 'success', nothing: 'neutral', deferred: 'attention', cancelled: 'attention', failed: 'danger' }
 
 /** Строка «изменений нет» по команде прогона. */
 const NOTHING = {
@@ -31,6 +32,7 @@ const NOTHING = {
   'lab-migrate': 'journal.nothingLab',
   'lab-read': 'journal.nothingLabRead',
   'betsy-write': 'journal.nothingBetsy',
+  'betsy-print': 'journal.nothingPrint',
 } as const satisfies Record<RunSummary['command'], string>
 
 /** Метка бэкапа → время: «2026-10-19T14-02-11-123Z» → дата. */
@@ -151,6 +153,7 @@ function RunCard({ run }: { run: JournalRun }) {
       </header>
       {s && <RunBody run={run} s={s} />}
       {!s && run.outcome === 'failed' && <Line tone="err">{t('journal.crashed')}</Line>}
+      {!s && run.outcome === 'cancelled' && <Line tone="warn">{t('journal.cancelled')}</Line>}
       {run.lines.length > 0 && (
         <>
           <button type="button" className="run-more" aria-expanded={details} onClick={() => setDetails(!details)}>
@@ -238,21 +241,37 @@ function RunBody({ run, s }: { run: JournalRun; s: RunSummary }) {
         signature(b.signature),
       ]
     : []
+  // печать фиши из Betsy: что выделено, тип и шаблон, фиша; не пройденные проверки — отдельным разделом
+  const p = s.print
+  // тип не определён — остановились на доске: отчёты Betsy не читались
+  const print = p
+    ? [
+        ...(p.kind
+          ? [t('journal.printElement', { element: p.element || '—', serie: p.serie || '—', pcs: p.pcs, kind: p.kind === 'prec' ? 'Prec' : 'Armat' }), t('journal.printTemplate', { template: p.template })]
+          : [t('journal.printBoard', { pcs: p.pcs })]),
+        ...(p.file ? [t('journal.printFile', { file: p.file })] : []),
+        ...(p.failed.length ? [] : [<span className="run-dim">{t('journal.printPassed', { n: p.passed })}</span>]),
+      ]
+    : []
   const skipped = s.skipped.map((x) => (
     <>
       <b>{x.element}</b>
       {x.project && <span className="run-dim"> · {x.project}</span>} — {format(x.reason)}
     </>
   ))
-  const nothing = !s.error && !s.lab && !b && !s.blocks.length && !s.ids.length && !s.closed.length && !s.reopened.length && !s.skipped.length && !s.shortages.length && !s.restored && !s.sheets.length && !s.deferred.length && !bridged.length && !split.length
+  const cancelled = run.outcome === 'cancelled'
+  const nothing = !cancelled && !s.error && !s.lab && !b && !p && !s.blocks.length && !s.ids.length && !s.closed.length && !s.reopened.length && !s.skipped.length && !s.shortages.length && !s.restored && !s.sheets.length && !s.deferred.length && !bridged.length && !split.length
   return (
     <div className="run-body">
       {s.error && <Line tone="err">{format(s.error)}</Line>}
+      {cancelled && <Line tone="warn">{t('journal.cancelled')}</Line>}
       {s.restored && <Line tone="ok">{t('journal.restored', { time: dateTime(stampTime(s.restored.stamp)) })}</Line>}
       {s.deferred.length > 0 && <Line tone="warn">{t('journal.deferred', { list: list(s.deferred.map((d) => d.file)) })}</Line>}
       {nothing && run.outcome !== 'running' && <Line>{t(NOTHING[s.command])}</Line>}
       {s.lab && <Section title={t('journal.labLatest', { row: s.lab.row })} items={lab} />}
       <Section title={t('journal.betsy')} items={betsy} />
+      <Section title={t('journal.print')} items={print} />
+      <Section title={t('journal.printFailed', { n: p?.failed.length ?? 0 })} tone="err" items={(p?.failed ?? []).map(format)} />
       <Section title={done ? t('journal.bridgedDone', { n: bridged.length }) : t('journal.bridgedPlan', { n: bridged.length })} items={bridged} />
       <Section title={done ? t('journal.splitDone') : t('journal.splitPlan')} items={split} />
       <Section title={done ? t('journal.blocksDone', { n: blocks.length }) : t('journal.blocksPlan', { n: blocks.length })} items={blocks} />

@@ -21,6 +21,7 @@ import path from 'node:path'
 import { message, MessageError, type Message } from '@/shared/messages'
 import { ENGINE_EXIT } from '@/shared/protocol'
 import { workdaysBefore } from '@/shared/workdays'
+import { throwIfCancelled } from '../Cancel'
 import { columnLetters } from '../Cells'
 import { Backups, EditorLock, FileBusyError, FileLock } from '../FileGuard'
 import { dateLabel, LaboratorBook } from '../laborator/LaboratorBook'
@@ -46,11 +47,14 @@ export class BetsyWriter {
   private readonly options: BetsyWriteOptions
   private readonly report: RunReport
   private readonly stamp: string
+  /** Отмена: проверяется перед сохранением рапорта. */
+  private readonly signal: AbortSignal | undefined
 
-  constructor(options: BetsyWriteOptions, report: RunReport, stamp: string) {
+  constructor(options: BetsyWriteOptions, report: RunReport, stamp: string, signal?: AbortSignal) {
     this.options = options
     this.report = report
     this.stamp = stamp
+    this.signal = signal
   }
 
   /** @returns Код выхода. */
@@ -97,6 +101,7 @@ export class BetsyWriter {
     const sign = this.signature(signature)
     await doc.fill({ value, date, signature: sign })
     const bytes = await doc.toBytes()
+    throwIfCancelled(this.signal)
     await this.save(file, bytes, before)
 
     // проверка после записи: рапорт читается, в строке 6 — записанное

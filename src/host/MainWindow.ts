@@ -60,8 +60,9 @@ export class MainWindow {
       // Windows / Linux: без строки меню «File Edit View…» (Alt показывает её); копирование в полях работает и так
       autoHideMenuBar: process.platform !== 'darwin',
       show: false,
-      // спрятанное в трей окно не замедляет таймеры: оно слушает «звонок» телефонов (`app/bellListener`)
-      webPreferences: { preload: this.paths.preload, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+      // спрятанное в трей окно не замедляет таймеры: оно слушает «звонок» телефонов (`app/bellListener`) и играет
+      // звуки записи из Betsy (`app/runSounds`) — без нажатия в окне (запись запускается и из трея)
+      webPreferences: { preload: this.paths.preload, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
     })
     this.win = win
     // окно показывается по первой отрисовке; если её нет (драйвер, виртуальная машина) — всё равно через 3 с,
@@ -123,6 +124,19 @@ export class MainWindow {
     }
     if (process.platform === 'darwin' && app.dock) app.dock.show().then(go, go)
     else go()
+  }
+
+  /**
+   * Убирает видимое окно, пока программа работает с окнами Betsy (печать из Betsy): клики и клавиши идут по экрану,
+   * окно Somasync не должно закрывать Betsy и перехватывать их; Windows выводит вперёд окно под ним.
+   * @returns Вернуть окно, если оно было видно.
+   */
+  stepAside(): () => void {
+    const win = this.win
+    if (!win || win.isDestroyed() || !win.isVisible()) return () => undefined
+    win.hide()
+    this.onVisibilityChange()
+    return () => this.show()
   }
 
   /** Окно видно и в фокусе. */

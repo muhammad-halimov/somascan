@@ -10,6 +10,7 @@
     "account": "Account",
     "location": "Location",
     "hint": "The shared folder is optional. Pick the tables below with the folder icon.",
+    "hintReports": "The shared folder is optional. Choose the reports folder below with the folder icon.",
     "host": "Server",
     "hostPlaceholder": "server, 10.0.0.5 or 10.0.0.5:445",
     "share": "Shared folder",
@@ -54,7 +55,8 @@
     "unlock": "Unlock the reports path to edit it",
     "lock": "Lock the reports path",
     "hint": "“Write” goes to the latest report in the folder.",
-    "hintManual": "“Write” goes to the chosen report."
+    "hintManual": "“Write” goes to the chosen report.",
+    "hintOutput": "“Write” puts the product sheet from Betsy here."
   },
   "files": {
     "title": "Tables",

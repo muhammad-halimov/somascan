@@ -159,9 +159,9 @@ export async function cellAt(file: string, sheet: string, address: string): Prom
 }
 
 /** Прогон движка в папке `dir`: код выхода, технический текст и итог (`JSON_OUT`). */
-export async function runEngine(dir: string, argv: string[], env: Record<string, string> = {}) {
+export async function runEngine(dir: string, argv: string[], env: Record<string, string> = {}, signal?: AbortSignal) {
   const jsonOut = path.join(dir, 'out.json')
   const sink = new MemorySink()
-  const code = await new SyncEngine(parseEngineOptions(argv, { ...env, JSON_OUT: jsonOut, BACKUP_DAYS: '30' }), sink).run()
+  const code = await new SyncEngine(parseEngineOptions(argv, { ...env, JSON_OUT: jsonOut, BACKUP_DAYS: '30' }), sink, new Date(), signal).run()
   return { code, text: [...sink.lines, ...sink.warnings].join('\n'), summary: JSON.parse(fs.readFileSync(jsonOut, 'utf8')) as RunSummary }
 }

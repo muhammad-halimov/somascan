@@ -29,7 +29,7 @@
 .run-card.is-running, .run-card.is-planned { border-left-color: var(--accent); }
 .run-card.is-wrote { border-left-color: var(--success); }
 .run-card.is-nothing { border-left-color: var(--border); }
-.run-card.is-deferred { border-left-color: var(--attention); }
+.run-card.is-deferred, .run-card.is-cancelled { border-left-color: var(--attention); }
 .run-card.is-failed { border-left-color: var(--danger); }
 .run-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .run-title { display: inline-flex; flex: 1 1 auto; align-items: baseline; gap: 8px; flex-wrap: wrap; font-weight: 600; }
