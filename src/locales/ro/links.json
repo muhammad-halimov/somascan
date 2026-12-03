@@ -55,6 +55,7 @@
     "allLinked": "Totul este legat — nu e nimic de făcut manual.",
     "empty": "Încă nu e nimic aici.",
     "orphans": "Blocuri fără elemente în Consum ({{n}}): {{list}}",
+    "orphan": "„{{title}}”",
     "pickFor": "Bloc pentru {{name}}",
     "auto": "Automat",
     "newBlock": "＋ Creează un bloc nou",

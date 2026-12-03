@@ -77,6 +77,8 @@ export type HeatRule = (typeof RULES)[number]
 
 /** Самый длинный интервал проверки и пауза после изменения, с. */
 export const MAX_INTERVAL_SEC = 10
+/** Самый короткий интервал проверки, с. */
+export const MIN_INTERVAL_SEC = 2
 
 /**
  * Рабочие места: цех (Consum → Sarjele и Probe), лаборатория (таблица коэффициентов) и контроль качества
@@ -90,8 +92,12 @@ export type Workplace = (typeof WORKPLACES)[number]
 export const DESKS = ['laborator', 'calitate'] as const
 /** Рабочее место с одной таблицей. */
 export type Desk = (typeof DESKS)[number]
+/** Цех ли это: только у него «Связи», правила выбора плавки, режим записи и новые проекты из Consum. */
+export const isAtelier = (workplace: Workplace): workplace is 'atelier' => workplace === 'atelier'
+/** Есть ли у рабочего места вкладка «Связи» (проекты Consum и привязки элементов к блокам): только у цеха. */
+export const hasLinks = (workplace: Workplace): boolean => isAtelier(workplace)
 /** Рабочее место с одной таблицей или `null` (цех). */
-export const deskOf = (workplace: Workplace): Desk | null => (workplace === 'atelier' ? null : workplace)
+export const deskOf = (workplace: Workplace): Desk | null => (isAtelier(workplace) ? null : workplace)
 
 /** Где лежит таблица рабочего места с одной таблицей: Google Drive у неё нет. */
 export const DESK_TARGETS = ['local', 'smb'] as const
@@ -102,6 +108,15 @@ export type DeskTarget = (typeof DESK_TARGETS)[number]
 export type FileKind = 'consum' | 'sarjele' | 'probe' | Desk
 /** Таблицы цеха (набор `FileSet`). */
 export type AtelierFileKind = Exclude<FileKind, Desk>
+
+/** Обычные имена таблиц: имена в папке Google Drive по умолчанию, имя копии Probe для телефонов, примеры путей. */
+export const DEFAULT_FILE_NAMES: Record<FileKind, string> = {
+  consum: 'Consum otel.xlsx',
+  sarjele: 'Sarjele din elemente.xlsx',
+  probe: 'Probe otel.xlsx',
+  laborator: 'Laborator.xlsx',
+  calitate: 'Calitate.xlsx',
+}
 
 /** Маска пароля для окна: сам пароль окно получает только по нажатию на «глазок». */
 export const PASSWORD_MASK = '••••••••'
@@ -245,7 +260,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   files: {
     local: { consums: [''], sarjele: '', probe: '' },
     smb: { consums: [''], sarjele: '', probe: '' },
-    googleDrive: { consums: [''], sarjele: 'Sarjele din elemente.xlsx', probe: 'Probe otel.xlsx' },
+    googleDrive: { consums: [''], sarjele: DEFAULT_FILE_NAMES.sarjele, probe: DEFAULT_FILE_NAMES.probe },
   },
   locked: { consum: false, sarjele: false, probe: false, laborator: false, calitate: false, folder: false, copy: false, betsy: false },
   desks: {
@@ -322,6 +337,11 @@ export const canWriteBetsy = isOneOf(BETSY_WRITERS)
 export const BETSY_OUTPUTS = ['calitate'] as const satisfies readonly Workplace[]
 /** Директория рапортов рабочего места — куда ложится рапорт. */
 export const isBetsyOutput = isOneOf(BETSY_OUTPUTS)
+
+/** Платформы, где программа работает с окнами Betsy (печать фиши, просмотр Betsy): только Windows (UI Automation). */
+const BETSY_UI_PLATFORMS: readonly string[] = ['win32']
+/** Можно ли на этой платформе (`process.platform`) печатать из Betsy и следить за доской Betsy. */
+export const canPrintBetsy = (platform: string): boolean => BETSY_UI_PLATFORMS.includes(platform)
 
 /** Рабочие места без таблиц в «Хранилище»: контроль качества пока работает только с Betsy. */
 export const TABLELESS = ['calitate'] as const satisfies readonly Workplace[]
@@ -418,7 +438,7 @@ export function parseSettings(raw: unknown, defaults: AppSettings = DEFAULT_SETT
       token: readString(drive, 'token', ''),
     },
     projects: (Array.isArray(src.projects) ? src.projects : []).map(parseProject).filter((p): p is ProjectSettings => p !== null),
-    intervalSec: Math.min(MAX_INTERVAL_SEC, Math.max(2, readNumber(src, 'intervalSec', defaults.intervalSec))),
+    intervalSec: Math.min(MAX_INTERVAL_SEC, Math.max(MIN_INTERVAL_SEC, readNumber(src, 'intervalSec', defaults.intervalSec))),
     settleSec: Math.min(MAX_INTERVAL_SEC, Math.max(0, readNumber(src, 'settleSec', defaults.settleSec))),
     backupDays: Math.max(1, readNumber(src, 'backupDays', defaults.backupDays)),
     rule: isOneOf(RULES)(src.rule) ? src.rule : defaults.rule,

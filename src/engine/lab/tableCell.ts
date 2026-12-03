@@ -3,6 +3,9 @@
  *
  * Числа пишутся числами, даты — датами Excel (видны как `2026-01-04`), остальное — текстом,
  * чтобы Excel не превращал коды с ведущими нулями в числа. Время остаётся текстом `HH:MM`.
+ *
+ * Перенесено из мобильного приложения Somascan (`features/uploads/xlsx/tableCell.ts`) — менять вместе с ним.
+ * `excelDateTime` и `sameCell` движку не нужны — оставлены, чтобы файл совпадал с приложением.
  */
 import type { CellValue } from 'exceljs'
 import type { LabelValue, UploadColumnKind } from './labelValues'

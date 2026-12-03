@@ -5,14 +5,17 @@
  *   - блок пустой или новый — весь расход распределяется по плавкам (`HeatAllocator`);
  *   - блок уже записан — сверка с Consum: прибавка распределяется по плавкам, уменьшение снимается
  *     с последних строк элемента (плавка, закрытая жёлтым, может открыться обратно);
- *   - если под блоком нет места для новых строк — элемент пропускается, а расчёт откатывается.
+ *   - если под блоком нет места для новых строк — элемент пропускается, а расчёт откатывается
+ *     (`HeatAllocator.checkpoint`; нехватки и снятый жёлтый элемента учитываются только у записанных).
  * В конце: израсходованные плавки — на закраску, закрашенные программой с вернувшимся остатком — на открытие.
+ * Прочитанные книги план не меняет: расход Sarjele распределитель копирует.
  */
 import { message, type Message } from '@/shared/messages'
 import type { ConsumItem, Need } from '../books/ConsumBook'
-import { isFormWord, type Block, type BlockRow, type RegistryEntry } from '../books/SarjeleBook'
+import { reconcileRows, type Block, type BlockRow, type ReconRow, type RegistryEntry } from '../books/SarjeleBook'
 import type { Workspace } from '../Workspace'
 import { HeatAllocator } from './HeatAllocator'
+import type { HeatForm } from './HeatForm'
 
 /** Связь элемента с блоком. */
 export type Resolution =
@@ -37,7 +40,7 @@ export type Resolution =
 export interface PlanLine {
   model: string
   dia: number | null
-  form: 'Bobina' | 'Bara'
+  form: HeatForm
   /** Плавка или «— НЕТ ОСТАТКА —». */
   sarja: string
   /** Производитель. */
@@ -59,7 +62,7 @@ export interface PlanCut {
   take: number
   model: string
   dia: number | null
-  form: 'Bobina' | 'Bara'
+  form: HeatForm
 }
 
 /** Режим записи блока: правка записанного, дозаполнение пустого, новый. */
@@ -77,8 +80,6 @@ export interface PlanItem {
   /** Сверка заполненного блока. */
   recon: { cuts: PlanCut[]; adds: PlanLine[] } | null
   res: Resolution
-  /** Где оказался блок после записи. */
-  anchor?: { titleRow: number; col: number } | null
 }
 
 /** Действие по элементу: привязка ID (и, может быть, запись блока). */
@@ -143,9 +144,22 @@ export interface ChangeSet {
   consumIds: Map<number, string>
 }
 
+/** Меняет ли связь что-то с ID: привязка, новый блок, переименование, запись ID в Consum, переход к этому Consum. */
+const changesId = (res: PlanAction['res']): boolean =>
+  res.kind === 'migrate' || res.kind === 'new' || ('rename' in res && res.rename) || res.backfill || ('adopt' in res && res.adopt)
+
 /** Действия с ID, о которых стоит сказать (привязка, новый блок, переименование, запись ID, переход). */
-export const idActions = (actions: readonly PlanAction[]): PlanAction[] =>
-  actions.filter((a) => a.res.kind === 'migrate' || a.res.kind === 'new' || ('rename' in a.res && a.res.rename) || a.res.backfill || ('adopt' in a.res && a.res.adopt))
+export const idActions = (actions: readonly PlanAction[]): PlanAction[] => actions.filter((a) => changesId(a.res))
+
+/** Что копит план по ходу элементов. */
+interface PlanAccumulator {
+  plan: PlanItem[]
+  actions: PlanAction[]
+  shortages: Shortage[]
+  /** Плавки, закрытые жёлтым вручную, с которых сняты кг. */
+  reopened: Set<string>
+  skippedItems: SkippedItem[]
+}
 
 /** Строит план по прочитанным файлам. */
 export class Planner {
@@ -169,104 +183,98 @@ export class Planner {
   /** Строит план. */
   build(): PlanResult {
     const { probe, sarjele, items, catalog, options, resolutions } = this.ws
-    const allocator = new HeatAllocator(probe, sarjele.used, sarjele.events, options.rule, new Set())
-    const used = allocator.used
-    const toClose = allocator.toClose
-    const plan: PlanItem[] = []
-    const shortages: Shortage[] = []
-    const reopened = new Set<string>()
-    const skippedItems: SkippedItem[] = []
-    const actions: PlanAction[] = []
+    const allocator = new HeatAllocator(probe, sarjele.used, sarjele.events, options.rule)
+    const acc: PlanAccumulator = { plan: [], actions: [], shortages: [], reopened: new Set(), skippedItems: [] }
     const skippedOld = allocator.skippedOld()
 
     for (const it of items) {
       if (!it.project || !catalog.isEnabled(it.project)) continue
-      const sheet = catalog.sheetOf(it.project)
       const res = resolutions.get(it)!
-      if (res.kind === 'skip') {
-        skippedItems.push({ project: it.project, name: it.name, why: res.why })
-        continue
-      }
-      const block = 'block' in res ? res.block : null
-      if (options.migrateOnly) {
-        if (block) actions.push({ it, res, p: null })
-        continue
-      }
-      const recon = !!block && block.rows.every((r) => r.sarja) // блок уже записан: сверяем кг с Consum
-      const snap = { toClose: new Set(toClose), reopened: new Set(reopened), shortages: shortages.length }
-      const adds: BlockDiff[] = []
-      const cuts: PlanCut[] = []
-      if (recon) {
-        const ds = Planner.blockDiffs(block!, it)
-        if (!ds.length) {
-          if (res.kind === 'migrate' || res.backfill || ('rename' in res && res.rename) || ('adopt' in res && res.adopt)) actions.push({ it, res, p: null })
-          continue
-        }
-        for (const d of ds) {
-          if (d.delta > 0) adds.push(d)
-          else {
-            let cut = -d.delta
-            for (const row of [...d.mine].reverse()) {
-              // снимаем с последних строк элемента
-              if (cut <= 0) break
-              const take = Math.min(row.kg ?? 0, cut)
-              cuts.push({ row, take, model: d.n.code, dia: d.n.dia, form: d.n.form })
-              used.set(row.sarja, (used.get(row.sarja) ?? 0) - take)
-              cut -= take
-              if (probe.heats.get(row.sarja)?.closed) reopened.add(row.sarja)
-            }
-          }
-        }
-      }
-      const mode: PlanMode = recon ? 'update' : block ? 'fill' : 'create'
-      const lines: PlanLine[] = []
-      for (const c of cuts) lines.push({ model: c.model, dia: c.dia, form: c.form, sarja: c.row.sarja, name: c.row.name, kg: -c.take, before: c.row.kg as number })
-      const needs = recon ? adds.map((a) => ({ ...a.n, kg: a.delta })) : it.need
-      for (const n of needs) {
-        const { lines: got, left } = allocator.allocate(n.code, n.dia, n.form, n.kg)
-        lines.push(...got)
-        if (left > 0) {
-          shortages.push({ element: it.name, dia: n.dia, form: n.form, kg: left, ...allocator.freeAndClosed(n.dia, n.form) })
-          lines.push({ model: n.code, dia: n.dia, form: n.form, sarja: NO_STOCK, name: '', kg: left, before: 0 })
-        }
-      }
-      if (recon) {
-        // хватит ли места под новые строки блока? Иначе запись будет пропущена — и расчёт остатков нельзя считать выполненным
-        const rows: Array<{ r?: number; model: unknown; sarja: string; kg: number }> = block!.rows.map((x) => ({ r: x.r, model: x.model, sarja: x.sarja, kg: x.kg ?? 0 }))
-        for (const c of cuts) {
-          const x = rows.find((q) => q.r === c.row.r)
-          if (x) x.kg -= c.take
-        }
-        for (const a of lines.filter((l) => l.kg > 0 && isRealLine(l))) {
-          const same = rows.find((q) => String(q.model) === String(a.model) && String(q.sarja) === String(a.sarja))
-          if (same) same.kg += a.kg
-          else rows.push({ model: a.model, sarja: a.sarja, kg: a.kg })
-        }
-        const need = rows.filter((q) => q.kg > 0).length - block!.rows.length
-        if (need > 0 && (block!.room ?? 0) < need + 1) {
-          for (const l of lines) if (isRealLine(l)) used.set(l.sarja, (used.get(l.sarja) ?? 0) - l.kg)
-          toClose.clear()
-          for (const x of snap.toClose) toClose.add(x)
-          reopened.clear()
-          for (const x of snap.reopened) reopened.add(x)
-          shortages.length = snap.shortages
-          skippedItems.push({ project: it.project, name: it.name, why: message('skip.noRoom', { n: need, sheet: sheet ?? '' }) })
-          continue
-        }
-      }
-      const item: PlanItem = { element: it.name, project: it.project, buc: it.buc, mode, lines, sheet, block, recon: recon ? { cuts, adds: lines.filter((l) => l.kg > 0) } : null, res }
-      plan.push(item)
-      actions.push({ it, res, p: item })
+      if (res.kind === 'skip') acc.skippedItems.push({ project: it.project, name: it.name, why: res.why })
+      else this.planItem(it, res, allocator, acc)
     }
 
+    const { toClose, used } = allocator
     // итог после всех правок Consum (Buc вверх/вниз): израсходованная плавка закрашивается, даже если её остаток обнулился не при записи, а при пересчёте
     for (const s of probe.heats.values()) {
       if (!s.closed && !toClose.has(s.sarja) && s.supplied > 0 && (used.get(s.sarja) ?? 0) > 0 && allocator.remaining(s) <= 0) toClose.add(s.sarja)
     }
     // плавки, закрашенные самим скриптом, у которых после пересчёта снова есть остаток -> открыть обратно
     const toReopen = new Set([...probe.journal].filter((x) => probe.heats.get(x)?.closed && allocator.remaining(probe.heats.get(x)!) > 0 && !toClose.has(x)))
-    for (const x of toReopen) reopened.delete(x) // это не «ручная» закраска — предупреждать не нужно
+    for (const x of toReopen) acc.reopened.delete(x) // это не «ручная» закраска — предупреждать не нужно
+    const { plan, actions, reopened, shortages, skippedItems } = acc
     return { plan, actions, toClose, toReopen, reopened, shortages, skippedItems, skippedOld, allocator }
+  }
+
+  /**
+   * План одного элемента: пустой или новый блок — весь расход по плавкам; записанный — сверка с Consum (снятие
+   * с последних строк, прибавка по плавкам). Не хватает места под блоком — распределение откатывается,
+   * элемент пропускается.
+   */
+  private planItem(it: ConsumItem, res: PlanAction['res'], allocator: HeatAllocator, acc: PlanAccumulator): void {
+    const block = 'block' in res ? res.block : null
+    if (this.ws.options.migrateOnly) {
+      if (block) acc.actions.push({ it, res, p: null })
+      return
+    }
+    const recon = !!block && block.rows.every((r) => r.sarja) // блок уже записан: сверяем кг с Consum
+    const checkpoint = allocator.checkpoint()
+    const reopened: string[] = []
+    const adds: BlockDiff[] = []
+    const cuts: PlanCut[] = []
+    if (recon) {
+      const ds = Planner.blockDiffs(block, it)
+      if (!ds.length) {
+        if (changesId(res)) acc.actions.push({ it, res, p: null })
+        return
+      }
+      for (const d of ds) {
+        if (d.delta > 0) adds.push(d)
+        else cuts.push(...this.cutRows(d, allocator, reopened))
+      }
+    }
+    const lines: PlanLine[] = cuts.map((c) => ({ model: c.model, dia: c.dia, form: c.form, sarja: c.row.sarja, name: c.row.name, kg: -c.take, before: c.row.kg as number }))
+    const shortages: Shortage[] = []
+    const needs = recon ? adds.map((a) => ({ ...a.n, kg: a.delta })) : it.need
+    for (const n of needs) {
+      const { lines: got, left } = allocator.allocate(n.code, n.dia, n.form, n.kg)
+      lines.push(...got)
+      if (left > 0) {
+        shortages.push({ element: it.name, dia: n.dia, form: n.form, kg: left, ...allocator.freeAndClosed(n.dia, n.form) })
+        lines.push({ model: n.code, dia: n.dia, form: n.form, sarja: NO_STOCK, name: '', kg: left, before: 0 })
+      }
+    }
+    if (recon) {
+      // хватит ли места под новые строки блока? Иначе запись будет пропущена — и расчёт остатков нельзя считать выполненным
+      const rows: ReconRow[] = block.rows.map((x) => ({ r: x.r, model: x.model, sarja: x.sarja, kg: x.kg ?? 0 }))
+      const need = reconcileRows(rows, cuts, lines.filter((l) => l.kg > 0 && isRealLine(l)), (a) => ({ model: a.model, sarja: a.sarja, kg: a.kg })).length - block.rows.length
+      if (need > 0 && block.room < need + 1) {
+        allocator.rollback(checkpoint)
+        acc.skippedItems.push({ project: it.project, name: it.name, why: message('skip.noRoom', { n: need, sheet: this.ws.catalog.sheetOf(it.project!) ?? '' }) })
+        return
+      }
+    }
+    acc.shortages.push(...shortages)
+    for (const x of reopened) acc.reopened.add(x)
+    const mode: PlanMode = recon ? 'update' : block ? 'fill' : 'create'
+    const item: PlanItem = { element: it.name, project: it.project, buc: it.buc, mode, lines, sheet: this.ws.catalog.sheetOf(it.project!), block, recon: recon ? { cuts, adds: lines.filter((l) => l.kg > 0) } : null, res }
+    acc.plan.push(item)
+    acc.actions.push({ it, res, p: item })
+  }
+
+  /** Снимает уменьшение расхода `d` с последних строк элемента; плавки, закрытые жёлтым, — в `reopened`. */
+  private cutRows(d: BlockDiff, allocator: HeatAllocator, reopened: string[]): PlanCut[] {
+    const cuts: PlanCut[] = []
+    let cut = -d.delta
+    for (const row of [...d.mine].reverse()) {
+      if (cut <= 0) break
+      const take = Math.min(row.kg ?? 0, cut)
+      cuts.push({ row, take, model: d.n.code, dia: d.n.dia, form: d.n.form })
+      allocator.release(row.sarja, take)
+      cut -= take
+      if (this.ws.probe.heats.get(row.sarja)?.closed) reopened.push(row.sarja)
+    }
+    return cuts
   }
 
   /**
@@ -281,24 +289,12 @@ export class Planner {
     const plan = result.plan.filter((p) => p.lines.some(isRealLine))
     const planSet = new Set(plan)
     const acts = result.actions.filter((a) => a.res.kind !== 'new' || (a.p && planSet.has(a.p)))
-    const isFormLabel = (x: string) => x === '' || isFormWord(x)
-    const labelsStale = sarjele.blocks.some((b) => b.col > 1 && b.final && b.rows.some((x) => {
-      const heat = x.sarja ? probe.heats.get(x.sarja) : undefined
-      return !!heat && x.label !== heat.form && isFormLabel(x.label)
-    }))
     const idsMove = acts.some((a) => {
       const r = a.res
       if (r.kind === 'migrate' || r.kind === 'new') return true
       return r.rename || !r.reg || r.adopt || (r.block.col > 1 && !r.block.idLeft)
     })
-    const sarjeleNeeded = plan.length > 0
-      || catalog.missingSheets().length > 0
-      || idsMove
-      || labelsStale
-      || sarjele.blocks.some((b) => b.col > 1 && !b.layoutOk)
-      || sarjele.blocks.some((b) => b.id && sarjele.registry.has(b.id) && !b.idHidden)
-      || sarjele.registryState === 'veryHidden'
-      || sarjele.blocks.some((b) => b.modelIdHide || b.modelIdVisible || b.noLeft)
+    const sarjeleNeeded = plan.length > 0 || catalog.missingSheets().length > 0 || idsMove || sarjele.needsRestyle(probe)
     const consumIds = new Map(acts.filter((a) => a.res.backfill && !a.it.id).map((a) => [a.it.row, a.res.id]))
     return {
       plan,

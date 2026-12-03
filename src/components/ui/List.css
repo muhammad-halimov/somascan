@@ -69,12 +69,6 @@
   color: var(--accent);
 }
 
-/* Режим просмотра: строки видны, но приглушены и не нажимаются. */
-.list.is-disabled .list-item {
-  cursor: default;
-  opacity: .5;
-}
-
 .list-item-leading,
 .list-item-trailing {
   display: inline-flex;
@@ -103,10 +97,6 @@
   overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 18px;
-}
-
-.list-item-secondary.is-error {
-  color: var(--danger);
 }
 
 /* Наведение мышью. */

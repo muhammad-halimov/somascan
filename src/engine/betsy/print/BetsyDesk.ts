@@ -1,7 +1,9 @@
 /**
  * Betsy для печати фиши — то, что нужно `BetsyPrinter` и слежению: найти окно, прочитать выделенное, отчёты,
  * выбрать шаблон, напечатать в DOCX. Настоящий — `BetsyUi` (окна Windows через `WinDriver`), в проверках — подделка.
+ * Связь с окнами не сработала — `DeskLostError`: печать прерывается с именем шага.
  */
+import { message, type Message } from '@/shared/messages'
 import type { BoardSelection, ReportRow } from './SelectionChecks'
 
 /** Шаги печати (подписи — `betsyPrint.step.*`). */
@@ -22,6 +24,20 @@ export type PrintStep =
   | 'openQuestion'
   | 'checkFile'
   | 'closePreview'
+
+/** Подпись шага печати (`betsyPrint.step.*`). */
+export const stepName = (step: PrintStep): Message => message(`betsyPrint.step.${step}`)
+
+/**
+ * Связь с окнами Windows не сработала: драйвер окон не ответил, упал или ответил ошибкой (`WinDriverError` — такая
+ * ошибка). Печать прерывается с именем шага (`betsyPrint.driverLost`).
+ */
+export class DeskLostError extends Error {
+  constructor(text: string) {
+    super(text)
+    this.name = 'DeskLostError'
+  }
+}
 
 /** Отчёты Betsy, из которых читаются выделенные элементы. */
 export type BetsyReportKind = 'reinforcement' | 'production'
@@ -62,11 +78,14 @@ export interface BetsyDesk {
   /** Выделение по строке состояния или `null` — строки «Pcs» не видно. */
   selection(): Promise<StatusSelection | null>
   /**
-   * Выделенные ячейки доски по цвету.
-   * @param active Вывести Betsy вперёд и увести курсор с доски к стрелке Print (следующий шаг): подсказка ячейки
-   *   закрыла бы цвета; слежение — без этого.
+   * Выделенные ячейки доски по цвету — при печати: Betsy выводится вперёд, курсор уводится с доски к стрелке Print
+   * (следующий шаг): подсказка ячейки закрыла бы цвета.
+   * @param pcs Сколько выделено по строке состояния: видно меньше — доска листается, пока не найдутся все,
+   *   и возвращается, где была.
    */
-  board(active: boolean): Promise<BoardSelection>
+  boardForPrint(pcs: number): Promise<BoardSelection>
+  /** Выделенные ячейки доски по цвету — слежение: только видимые; Betsy вперёд не выводится, мышь не трогается. */
+  visibleBoard(): Promise<BoardSelection>
   /** Строки отчёта Betsy о выделенных элементах. */
   report(kind: BetsyReportKind): Promise<ReportRow[]>
   /** Выбирает шаблон «Label-Layout» в меню Print. */

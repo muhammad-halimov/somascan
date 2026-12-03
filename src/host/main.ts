@@ -4,6 +4,7 @@
  */
 import { app, dialog } from 'electron'
 import { message } from '@/shared/messages'
+import { APP_NAME } from '@/shared/protocol'
 import { HostServices } from './HostServices'
 import { applyTheme, registerIpc } from './ipc'
 
@@ -18,7 +19,7 @@ const QUIT_POLL_MS = 500
  */
 const HIDDEN_START_GRACE_MS = 30_000
 
-app.setName('Somasync')
+app.setName(APP_NAME)
 // Windows: без аппаратного ускорения — на виртуальных машинах и со старыми драйверами окно иначе может не отрисоваться
 if (process.platform === 'win32') app.disableHardwareAcceleration()
 

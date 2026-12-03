@@ -13,9 +13,20 @@ import type { SettingsStore } from './SettingsStore'
 
 /** Ширина окна: одна колонка — состояние, режим и журнал. */
 const WIDTH = 560
-/** Высота окна: по высоте экрана, но не больше этой и не меньше `MIN_HEIGHT`. */
+/** Высота окна: по высоте экрана без `SCREEN_MARGIN`, но не больше этой и не меньше `MIN_HEIGHT`. */
 const MAX_HEIGHT = 1100
 const MIN_HEIGHT = 520
+/** Сколько оставить от высоты рабочей области экрана сверху и снизу окна, px. */
+const SCREEN_MARGIN = 40
+
+/** Кнопки окна macOS («светофор») над скрытым заголовком: отступ от угла, px. */
+const TRAFFIC_LIGHTS = { x: 18, y: 18 }
+
+/** Фон окна до первой отрисовки (тёмная тема окна). */
+const BACKGROUND = '#17181c'
+
+/** Адрес окна при разработке (`VITE_DEV`): сервер Vite (`npm run dev`, порт по умолчанию). */
+const DEV_URL = 'http://localhost:5173'
 
 /** Через сколько показать окно, если первой отрисовки так и не было, мс. */
 const SHOW_FALLBACK_MS = 3000
@@ -33,11 +44,12 @@ export class MainWindow {
   /** Есть ли значок в трее (без него прятать окно в Dock нельзя). */
   hasTray: () => boolean = () => false
   /** Куда сообщать о сбоях окна (не загрузилось, процесс окна упал). */
-  onProblem: (problem: Message) => void = () => {}
+  private readonly onProblem: (problem: Message) => void
 
-  constructor(paths: AppPaths, settings: SettingsStore) {
+  constructor(paths: AppPaths, settings: SettingsStore, onProblem: (problem: Message) => void = () => {}) {
     this.paths = paths
     this.settings = settings
+    this.onProblem = onProblem
   }
 
   /**
@@ -48,15 +60,15 @@ export class MainWindow {
     const workArea = screen.getPrimaryDisplay().workAreaSize
     const win = new BrowserWindow({
       width: WIDTH,
-      height: Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, workArea.height - 40)),
+      height: Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, workArea.height - SCREEN_MARGIN)),
       // постоянный размер, из кнопок окна — только «закрыть»
       resizable: false,
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
       titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-      trafficLightPosition: { x: 18, y: 18 },
-      backgroundColor: '#17181c',
+      trafficLightPosition: TRAFFIC_LIGHTS,
+      backgroundColor: BACKGROUND,
       // Windows / Linux: без строки меню «File Edit View…» (Alt показывает её); копирование в полях работает и так
       autoHideMenuBar: process.platform !== 'darwin',
       show: false,
@@ -65,7 +77,7 @@ export class MainWindow {
       webPreferences: { preload: this.paths.preload, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
     })
     this.win = win
-    // окно показывается по первой отрисовке; если её нет (драйвер, виртуальная машина) — всё равно через 3 с,
+    // окно показывается по первой отрисовке; если её нет (драйвер, виртуальная машина) — всё равно через `SHOW_FALLBACK_MS`,
     // иначе программа работает без окна и это выглядит как «не запустилась»
     const reveal = () => {
       if (!win.isDestroyed() && !win.isVisible()) win.show()
@@ -84,7 +96,7 @@ export class MainWindow {
       void shell.openExternal(url)
       return { action: 'deny' }
     })
-    if (process.env.VITE_DEV) void win.loadURL('http://localhost:5173')
+    if (process.env.VITE_DEV) void win.loadURL(DEV_URL)
     else void win.loadFile(this.paths.rendererIndex)
     win.on('close', (e) => {
       if (this.quitting) return

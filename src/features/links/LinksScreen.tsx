@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/Button'
 import { Notice, StatusBadge } from '@/components/ui/Layout'
 import { useMessages } from '@/app/i18n'
 import { api, runStore, useSettings, useStore } from '@/app/state'
-import { triggerMessage } from '@/shared/messages'
+import { triggerMessage, type Message } from '@/shared/messages'
 import type { ScanData, ScanElement } from '@/shared/protocol'
 import { activeFiles } from '@/shared/settings'
 import { ElementsSection } from './ElementsSection'
@@ -22,11 +22,13 @@ let cache: ScanData | null = null
 const SCAN_DELAY_MS = 600
 
 /**
- * Читает файлы для вкладки и держит результат.
+ * Читает файлы для вкладки и держит результат: последнее удачное чтение (`scan`) и ошибку последнего чтения
+ * (`error`) — при ошибке на экране остаётся прочитанное раньше.
  * @param sig Подпись проектов и путей: меняется — файлы перечитываются.
  */
 function useScan(ready: boolean, sig: string) {
-  const [data, setData] = useState<ScanData | null>(cache)
+  const [scan, setScan] = useState<ScanData | null>(cache)
+  const [error, setError] = useState<Message | null>(null)
   const [loading, setLoading] = useState(false)
   const seq = useRef(0)
   const refresh = useCallback(async () => {
@@ -34,8 +36,12 @@ function useScan(ready: boolean, sig: string) {
     setLoading(true)
     const d = await api.scan()
     if (mine !== seq.current) return
-    cache = d.error ? cache : d
-    setData(d.error ? { ...(cache ?? ({} as ScanData)), error: d.error } : d)
+    if (d.error) setError(d.error)
+    else {
+      cache = d
+      setScan(d)
+      setError(null)
+    }
     setLoading(false)
   }, [])
   useEffect(() => {
@@ -43,7 +49,7 @@ function useScan(ready: boolean, sig: string) {
     const timer = window.setTimeout(() => void refresh(), SCAN_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [ready, sig, refresh])
-  return { data, loading, refresh }
+  return { scan, error, loading, refresh }
 }
 
 /** Вкладка «Связи». */
@@ -56,11 +62,11 @@ export function LinksScreen() {
   const ready = files.consums.some(Boolean) && !!files.sarjele && !!files.probe
   // замок проекта не влияет на чтение
   const sig = JSON.stringify([settings.target, files, settings.autoProjects, settings.projects.map(({ locked: _locked, ...p }) => p)])
-  const { data, loading, refresh } = useScan(ready, sig)
+  const { scan, error, loading, refresh } = useScan(ready, sig)
   const [creating, setCreating] = useState(false)
 
   const onLink = async (e: ScanElement, value: string | null) => {
-    await api.setLink(`${e.project}|${e.name}`, value)
+    await api.setLink(e.project, e.name, value)
     void refresh()
   }
   const createSheets = async () => {
@@ -82,9 +88,9 @@ export function LinksScreen() {
           {run.busy && <StatusBadge tone="info">{t('busy', { what: format(triggerMessage(run.busy)) })}</StatusBadge>}
         </div>
       )}
-      {data?.error && <StatusBadge tone="danger">{format(data.error)}</StatusBadge>}
-      <ProjectsTable projects={settings.projects} scan={data?.sheets ? data : null} createSheets={() => void createSheets()} busy={creating || !!run.busy} />
-      {data?.elements && <ElementsSection scan={data} onLink={(e, v) => void onLink(e, v)} />}
+      {error && <StatusBadge tone="danger">{format(error)}</StatusBadge>}
+      <ProjectsTable projects={settings.projects} scan={scan} createSheets={() => void createSheets()} busy={creating || !!run.busy} />
+      {scan && <ElementsSection scan={scan} onLink={(e, v) => void onLink(e, v)} />}
     </>
   )
 }

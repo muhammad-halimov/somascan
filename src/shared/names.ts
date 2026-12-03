@@ -117,9 +117,11 @@ export function autoIdPrefix(project: string): string {
   return (words.length > 1 ? words[0]![0]! + words[1]![0]! : (words[0] || 'XX').slice(0, 2)).replace(/[^A-Z]/g, 'X').padEnd(2, 'X')
 }
 
+/** Буквы ID, введённые вручную: только латинские, заглавные, не больше трёх. */
+export const cleanIdPrefix = (text: string): string => text.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3)
+
 /** Буквы ID проекта: заданные вручную (1–3 латинские) или подобранные по названию. */
 export function idPrefix(project: string, manual?: string): string {
-  const own = manual?.toUpperCase().replace(/[^A-Z]/g, '')
-  if (own && own.length >= 1) return own.slice(0, 3).padEnd(2, 'X')
-  return autoIdPrefix(project)
+  const own = manual ? cleanIdPrefix(manual) : ''
+  return own ? own.padEnd(2, 'X') : autoIdPrefix(project)
 }

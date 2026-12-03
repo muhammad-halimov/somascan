@@ -7,6 +7,9 @@
 import type { Message } from './messages'
 import type { AppSettings, FileKind, SettingsPatch, Workplace } from './settings'
 
+/** Имя программы (`app.setName`): меню и подсказка трея, страница после входа в Google. */
+export const APP_NAME = 'Somasync'
+
 /** Каналы IPC. */
 export const IPC = {
   init: 'init',
@@ -59,10 +62,64 @@ export const ENGINE_EXIT = {
   deferred: 3,
   /** Прогон отменён по просьбе программы (`ENGINE_CANCEL`). */
   cancelled: 4,
+  /**
+   * Кода выхода нет: движок не запустился или его процесс завершён сигналом (`host/EngineRunner`; сам движок
+   * так не выходит).
+   */
+  noCode: -1,
 } as const
 
 /** Строка в stdin движка: остановиться на ближайшем шаге, где можно (см. `engine/Cancel`). */
 export const ENGINE_CANCEL = 'cancel'
+
+/**
+ * Флаги командной строки движка (разбор — `engine/EngineOptions`): команда, запись и рабочее место с одной
+ * таблицей (`--laborator`, `--calitate` — по имени рабочего места).
+ */
+export const ENGINE_FLAG = {
+  /** Записывать в файлы (иначе только план). */
+  apply: '--apply',
+  /** Цех: только привязать существующие блоки; лаборатория: миграция таблицы. */
+  migrate: '--migrate',
+  scan: '--scan',
+  createSheets: '--create-sheets',
+  restore: '--restore',
+  bridge: '--bridge',
+  /** Лаборатория: последняя запись таблицы — в итог. */
+  read: '--read',
+  /** Лаборатория: результат — в рапорт Betsy. */
+  betsy: '--betsy',
+  /** Контроль качества: печать фиши из Betsy. */
+  print: '--print',
+  laborator: '--laborator',
+  calitate: '--calitate',
+} as const
+
+/** Переменные окружения движка: их задаёт главный процесс (`host/EngineRunner`), разбирает `engine/EngineOptions`. */
+export const ENGINE_ENV = {
+  /** Проекты программы (JSON). */
+  projects: 'PROJECTS_CFG',
+  /** «0» — не подключать новые проекты из Consum сами. */
+  autoProjects: 'AUTO_PROJECTS',
+  /** Имена Consum из «Хранилища» (JSON). */
+  activeSources: 'ACTIVE_SOURCES',
+  /** Листы Probe через запятую. */
+  probeSheets: 'PROBE_SHEETS',
+  /** `latest` | `oldest` — с какой плавки брать металл. */
+  rule: 'RULE',
+  /** Сколько дней хранить бэкапы. */
+  backupDays: 'BACKUP_DAYS',
+  /** Путь к links.json. */
+  links: 'LINKS',
+  /** Куда записать итог в JSON. */
+  jsonOut: 'JSON_OUT',
+  /** «0» — писать и в файлы, открытые в редакторе. */
+  guardOpenFiles: 'GUARD_OPEN_FILES',
+  /** Подпись рабочего места (PNG). */
+  signature: 'SIGNATURE',
+  /** Подпись цеха (PNG) для фиши из Betsy. */
+  atelierSignature: 'SIGNATURE_ATELIER',
+} as const
 
 /** Прогоны, которые можно отменить («Запись» нажата ещё раз): запись в рапорт Betsy и печать из Betsy. */
 export const CANCELLABLE_RUNS = ['betsy', 'betsyPrint', 'betsyPrintPlan'] as const satisfies readonly RunTrigger[]
@@ -120,6 +177,9 @@ export interface RunState {
   cancelling: boolean
   bridge: BridgeState
 }
+
+/** Состояние до первого прогона: слежение остановлено, мост с телефонами ещё не сверялся. */
+export const IDLE_RUN_STATE: RunState = { status: 'idle', busy: null, nextCheckAt: null, lastCheckAt: null, lastRunAt: null, pending: [], cancelling: false, bridge: { syncedAt: null, waiting: false, problem: null, bell: null, bellError: null } }
 
 /** Блок Sarjele в итоге прогона. */
 export interface SummaryBlock {
@@ -185,7 +245,7 @@ export interface SummaryBridged {
 
 /** Колонка таблицы лаборатории, разделённая миграцией на прочность, «Nr.bul.» и «Data». */
 export interface SummaryLabSplit {
-  /** Название: «Rc decofr.», «Rc 28 zile». */
+  /** Название: «Rc decofr.», «Rc transf.», «Rc 28 zile». */
   column: string
   /** Сколько ячеек разделено. */
   cells: number
@@ -200,6 +260,8 @@ export interface SummaryLabEntry {
   row: number
   /** Ячейка «Rc decofr.» этой строки: «H3651». */
   cell: string
+  /** Колонка прочности — как в шапке таблицы: «Rc decofr.». */
+  column: string
   value: string | null
   bulletin: string | null
   date: string | null
@@ -209,7 +271,7 @@ export interface SummaryLabEntry {
 
 /**
  * Запись в рапорт Betsy (кнопка «Запись», у лаборатории): элемент рапорта, его строка в таблице лаборатории
- * и что записано в строку 6 рапорта. Даты — как в таблице лаборатории («03.11.2026»).
+ * и что записано в строку результата рапорта. Даты — как в таблице лаборатории («03.11.2026»).
  */
 export interface SummaryBetsy {
   /** Рапорт (имя файла). */
@@ -218,9 +280,13 @@ export interface SummaryBetsy {
   element: string
   serie: string
   cast: string
+  /** Строка рапорта: 6 у армированного элемента, 7 у преднапряжённого. */
+  reportRow: number
+  /** Колонка результата в таблице лаборатории: «Rc decofr.» или «Rc transf.». */
+  column: string
   /** Строка таблицы лаборатории. */
   row: number
-  /** «Rc decofr.» (записано), «Nr.bul.» (в рапорт не пишется), «Data» (записано). */
+  /** Прочность (записано), «Nr.bul.» (в рапорт не пишется), «Data» (записано). */
   value: string
   bulletin: string
   date: string
@@ -229,6 +295,16 @@ export interface SummaryBetsy {
   /** Сколько ещё строк подходило (взята лучшая, см. `engine/laborator/LabMatch`). */
   others: number
 }
+
+/** Вид фиши: армированный или преднапряжённый элемент. */
+export type FisaKind = 'armat' | 'prec'
+
+/** Вид фиши в журнале — как в шаблонах Betsy («…Beton Armat TM», «…Beton Prec TM»). */
+export const FISA_KIND_NAMES: Record<FisaKind, string> = { armat: 'Armat', prec: 'Prec' }
+
+/** Кто подписывает фишу: контролёр (подпись «Качества») и начальник цеха арматурных каркасов (подпись «Цеха»). */
+export const SIGNERS = ['inspector', 'atelier'] as const
+export type FisaSigner = (typeof SIGNERS)[number]
 
 /**
  * Печать фиши из Betsy (контроль качества, «Запись»): что выделено, тип и шаблон, проверки, фиша.
@@ -239,7 +315,7 @@ export interface SummaryBetsyPrint {
   /** Серии диапазоном: «628:637». */
   serie: string
   /** Тип фиши или `null` — не пройдены проверки доски, отчёты Betsy не читались. */
-  kind: 'armat' | 'prec' | null
+  kind: FisaKind | null
   pcs: number
   /** Шаблон Betsy («Label-Layout»); пусто — до отчётов не дошло. */
   template: string
@@ -249,6 +325,11 @@ export interface SummaryBetsyPrint {
   failed: Message[]
   /** Сколько проверок пройдено. */
   passed: number
+  /**
+   * Строки фиши с подписью каждого, кто подписывал (контролёр, цех); `null` — подписи не ставились (не выбраны,
+   * не дошло до фиши).
+   */
+  signed: Partial<Record<FisaSigner, number[]>> | null
 }
 
 /** Итог одного прогона движка (`JSON_OUT`): из него окно строит карточку журнала. */
@@ -381,6 +462,20 @@ export interface JournalRun {
 /** Запись журнала. */
 export type JournalEntry = JournalEvent | JournalRun
 
+/** Сколько записей журнала держать: в главном процессе (`host/Journal`) и в окне. */
+export const MAX_JOURNAL_ENTRIES = 400
+
+/** Меняет ли прогон файлы (записал или собирается): блоки Sarjele, ID, закраска плавок, листы, бирки, колонки. */
+export const hasChanges = (s: RunSummary): boolean =>
+  s.blocks.length > 0 || s.ids.length > 0 || s.closed.length > 0 || s.reopened.length > 0 || s.sheets.length > 0 || s.bridged.length > 0 || s.split.length > 0
+
+/**
+ * Нечего показать в итоге: ни изменений, ни ошибки, ни прочитанного (таблица лаборатории, рапорт Betsy, печать),
+ * ни пропущенного, ни нехватки стали, ни отката, ни отложенной записи. В журнале тогда — «изменений нет».
+ */
+export const isEmptySummary = (s: RunSummary): boolean =>
+  !hasChanges(s) && !s.error && !s.lab && !s.betsy && !s.print && !s.skipped.length && !s.shortages.length && !s.restored && !s.deferred.length
+
 /** Итог прогона по его данным. */
 export function runOutcome(summary: RunSummary | null, code: number): RunOutcome {
   if (code === ENGINE_EXIT.deferred) return 'deferred'
@@ -392,7 +487,7 @@ export function runOutcome(summary: RunSummary | null, code: number): RunOutcome
   if (summary.wrote) return 'wrote'
   if (summary.command === 'restore') return summary.restored ? 'wrote' : 'nothing'
   if (summary.applied) return 'nothing'
-  return summary.blocks.length || summary.ids.length || summary.closed.length || summary.reopened.length || summary.sheets.length || summary.bridged?.length || summary.split?.length ? 'planned' : 'nothing'
+  return hasChanges(summary) ? 'planned' : 'nothing'
 }
 
 // ── Хранилище и «Связи» ─────────────────────────────────────────────────────
@@ -412,6 +507,11 @@ export interface Candidate {
   filled: boolean
   score: number
 }
+
+/** Ручная привязка элемента (links.json, вкладка «Связи»): создать новый блок. */
+export const LINK_NEW = '@new'
+/** Ручная привязка элемента: не обрабатывать никогда. */
+export const LINK_SKIP = '@skip'
 
 /** Как элемент Consum связан с блоком Sarjele. */
 export type LinkKind = 'known' | 'migrate' | 'new' | 'skip'
@@ -521,7 +621,11 @@ export interface Api {
   pick(kind: FileKind, current?: string): Promise<string | null>
   check(kind: FileKind, file?: string): Promise<CheckResult>
   scan(): Promise<ScanData>
-  setLink(key: string, value: string | null): Promise<Record<string, string>>
+  /**
+   * Ручная привязка элемента `name` проекта `project`: заголовок блока, `LINK_NEW`, `LINK_SKIP`; `null` — снять.
+   * @returns Все привязки.
+   */
+  setLink(project: string, name: string, value: string | null): Promise<Record<string, string>>
   createSheets(): Promise<ActionResult>
   action(name: ActionName): Promise<ActionResult>
   backups(): Promise<string[]>
@@ -544,7 +648,8 @@ export interface Api {
   checkBetsyDir(dir: string): Promise<CheckResult>
   /**
    * «Запись» текущего рабочего места после подтверждения в окне системы (итог — в журнал): у лаборатории — результат
-   * «Rc decofr.» элемента рапорта Betsy в строку 6, у контроля качества — печать фиши из Betsy; у цеха пока нет.
+   * элемента рапорта Betsy в строку 6 или 7 («Rc decofr.» или «Rc transf.»), у контроля качества — печать фиши
+   * из Betsy; у цеха пока нет.
    */
   writeBetsy(): Promise<ActionResult>
   /** Отмена идущей «Записи» или печати из Betsy (`isCancellable`): прогон остановится на ближайшем шаге. */

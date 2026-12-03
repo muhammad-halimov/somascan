@@ -15,6 +15,7 @@
  */
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { message, MessageError } from '@/shared/messages'
 import type { FileSet } from '@/shared/settings'
@@ -28,6 +29,9 @@ export const LOCK_STALE_MS = 5 * 60_000
 
 /** Метка владельца в свойствах файла-блокировки (общая с мобильным приложением). */
 const LOCK_OWNER_PROPERTY = 'somascanLockOwner'
+
+/** Метка владельца блокировок этого компьютера: программа и имя компьютера. */
+export const deviceLockOwner = (): string => `somasync:${os.hostname()}`
 
 /** Папка копий рядом с таблицами. */
 const BACKUP_FOLDER = 'backups'
@@ -255,13 +259,6 @@ export class DriveMirror {
     return md5
   }
 
-  /** «Версия:размер» таблицы на Drive (для слежения за Consum) или `null`, если её нет. */
-  async remoteStamp(folder: string, name: string): Promise<string | null> {
-    const drive = await this.connect()
-    const [file] = await drive.find(await this.requireFolder(drive, folder), name)
-    return file ? `${file.version ?? ''}:${file.size ?? ''}` : null
-  }
-
   /** Метаданные таблицы на Drive (для проверки на вкладке «Хранилище»). */
   async remoteFile(folder: string, name: string): Promise<DriveFile | null> {
     const drive = await this.connect()
@@ -276,7 +273,7 @@ export class DriveMirror {
   private async requireFolder(drive: DriveClient, folder: string): Promise<string> {
     const id = parseDriveFolder(folder)
     const found = await drive.get(id)
-    if (!found || found.mimeType !== FOLDER_MIME) throw new MessageError(message('drive.folderNotFound', { folder: folder.trim() || 'My Drive' }))
+    if (!found || found.mimeType !== FOLDER_MIME) throw new MessageError(message('drive.folderNotFound', { folder: folder.trim() || message('drive.myDrive') }))
     return id
   }
 

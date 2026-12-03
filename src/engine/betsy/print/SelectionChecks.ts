@@ -11,9 +11,14 @@
  *
  * Проверки доски (`checkBoard`) известны сразу после её снимка: не пройдена — отчёты Betsy не открываются.
  * Тип фиши — по ToronKG: больше нуля — преднапряжённый («Prec»), иначе — армированный («Armat»).
+ * Названия отчётов и колонок — в `BetsySpec` (`REPORTS`, `REPORT_COLUMNS`).
  */
 import { message, type Message } from '@/shared/messages'
+import type { FisaKind } from '@/shared/protocol'
+import { REPORT_COLUMNS, REPORTS } from './BetsySpec'
 import type { CellState } from './BoardColors'
+
+export type { FisaKind } from '@/shared/protocol'
 
 /** Выделенное на доске. */
 export interface BoardSelection {
@@ -41,15 +46,6 @@ export interface SelectionCheck {
   msg: Message
 }
 
-/** Тип фиши. */
-export type FisaKind = 'armat' | 'prec'
-
-/** Шаблоны фиши в Betsy («Label-Layout»). */
-export const FISA_TEMPLATES: Record<FisaKind, string> = {
-  armat: 'Fisa Produs elem din Beton Armat TM',
-  prec: 'Fisa Produs elem din Beton Prec TM',
-}
-
 /** Итог проверок. */
 export interface SelectionVerdict {
   checks: SelectionCheck[]
@@ -61,15 +57,8 @@ export interface SelectionVerdict {
   series: number[]
 }
 
-/** Отчёты Betsy (названия окон — как в Betsy). */
-const REINFORCEMENT = 'Reinforcement Order'
-const PRODUCTION = 'Production Order'
-
-/** Что должно совпадать у каждого элемента. */
-const SAME_REINFORCEMENT = ['Project No', 'Element', 'Description', 'PlasaKG', 'LaminatKG', 'ToronKG'] as const
-const SAME_PRODUCTION = ['Project Name', 'Element', 'Description', 'C1', 'Vol'] as const
 /** Колонки-числа: пусто — ноль. */
-const NUMBER_COLUMNS = new Set(['PlasaKG', 'LaminatKG', 'ToronKG', 'Vol', 'Qty'])
+const NUMBER_COLUMNS: ReadonlySet<string> = new Set(REPORT_COLUMNS.numbers)
 
 /** Число из текста Betsy: «12,5», «1,234.50»; пусто или не число — `null`. */
 export function parseNumber(text: string | undefined): number | null {
@@ -87,7 +76,7 @@ function normalize(text: string | undefined): string | number {
 }
 
 /** Разные значения колонки у строк (числовая колонка: пусто — ноль). */
-export function columnValues(rows: readonly ReportRow[], column: string): string[] {
+function columnValues(rows: readonly ReportRow[], column: string): string[] {
   const values = rows.map((r) => {
     const v = normalize(r[column])
     return NUMBER_COLUMNS.has(column) ? (v === '' ? 0 : v) : v
@@ -95,10 +84,20 @@ export function columnValues(rows: readonly ReportRow[], column: string): string
   return [...new Set(values.map(String))].sort()
 }
 
-/** «Sr No» строки: «628 of 700» → серия и партия; иначе `null`. */
+/** Целое число Betsy (шаблон регулярного выражения): тысячи — через запятую, точку или пробел («1,021»), иначе подряд. */
+export const INTEGER = String.raw`\d{1,3}(?:[,.\s\u00a0]\d{3})+|\d+`
+const WHOLE_INTEGER = new RegExp(`^\\s*(?:${INTEGER})\\s*$`)
+
+/** Целое число Betsy («1,021» → 1021, «968» → 968); не целое — `null`. */
+export function parseInteger(text: string): number | null {
+  return WHOLE_INTEGER.test(text) ? Number(text.replace(/\D/g, '')) : null
+}
+
+/** «Sr No» строки: «628 of 700», «1,021 of 1,242» → серия и партия; иначе `null`. */
+const SR_NO = new RegExp(`^\\s*(${INTEGER})\\s*of\\s*(${INTEGER})`)
 const serialOf = (row: ReportRow) => {
-  const m = /^\s*(\d+)\s*of\s*(\d+)/.exec(row['Sr No'] ?? '')
-  return m ? { serie: Number(m[1]), batch: Number(m[2]) } : null
+  const m = SR_NO.exec(row[REPORT_COLUMNS.serial] ?? '')
+  return m ? { serie: parseInteger(m[1]!)!, batch: parseInteger(m[2]!)! } : null
 }
 
 /** Подряд ли без повторов: [628, 629, 630]. */
@@ -131,9 +130,9 @@ export function checkSelection(facts: SelectionFacts): SelectionVerdict {
       check(rows.length > 0 && values.length === 1, message('betsyPrint.check.same', { report, column, values: list(values) }))
     }
   }
-  same(REINFORCEMENT, ro, SAME_REINFORCEMENT)
-  same(PRODUCTION, po, SAME_PRODUCTION)
-  const [elementRo, elementPo] = [columnValues(ro, 'Element'), columnValues(po, 'Element')]
+  same(REPORTS.reinforcement.title, ro, REPORTS.reinforcement.same)
+  same(REPORTS.production.title, po, REPORTS.production.same)
+  const [elementRo, elementPo] = [columnValues(ro, REPORT_COLUMNS.element), columnValues(po, REPORT_COLUMNS.element)]
   check(list(elementRo) === list(elementPo), message('betsyPrint.check.element', { ro: list(elementRo), po: list(elementPo) }))
 
   const serials = po.map(serialOf).filter((s): s is NonNullable<typeof s> => s !== null)
@@ -144,6 +143,6 @@ export function checkSelection(facts: SelectionFacts): SelectionVerdict {
   check(consecutive(series), message('betsyPrint.check.srConsecutive', { series: list(series) }))
   check(batches.length === 1, message('betsyPrint.check.srBatch', { batches: list(batches) }))
 
-  const toron = Number(columnValues(ro, 'ToronKG')[0] ?? 0)
+  const toron = Number(columnValues(ro, REPORT_COLUMNS.toron)[0] ?? 0)
   return { checks, passed: checks.every((c) => c.ok), kind: toron > 0 ? 'prec' : 'armat', element: elementRo[0] ?? '', series }
 }

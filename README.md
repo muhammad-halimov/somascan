@@ -68,25 +68,26 @@ Tabs on Home: **Atelier**, **Laborator**, **Calitate** (remembered, locked while
 | Tables | Consum, Sarjele, Probe | Laborator.xlsx | none (Betsy only) |
 | Storage | this computer, network drive, Google Drive, Devices | this computer, network drive | this computer, network drive |
 | Links, rules, manual links | yes | no | no |
-| Signature (Advanced) | coordinating engineer | lab technician | inspector |
+| Signature (Advanced) | coordinating engineer | lab technician | inspector and workshop |
 | Start (watching) | Consum → Sarjele and Probe | latest entry of Laborator.xlsx | Betsy view: the board selection to the journal |
-| “Write” (next to Start, tray) | not set up yet | Rc decofr., Data, signature → row 6 of the Betsy report | product sheet of the Betsy selection → DOCX (Windows) |
+| “Write” (next to Start, tray) | not set up yet | Rc decofr. (Armat) or Rc transf. (Prec), Data, signature → row 6 or 7 of the Betsy report | product sheet of the Betsy selection → DOCX (Windows) |
 | Migration | IDs of Sarjele blocks | Nr.bul. and Data into own columns | — |
-| Check in Storage | sheets: Decont Lunar, year, projects | header: Rc decofr., Nr.bul., Data | the folder for the sheets |
+| Check in Storage | sheets: Decont Lunar, year, projects | header: Rc decofr. and Rc transf., each with Nr.bul., Data | the folder for the sheets |
 
 Laborator and Calitate have their own storage; the network drive account is shared. “Write to files” — Atelier only.
 
 ### Laborator
 
 - **Watching** (`engine/laborator/LaboratorReader.ts`): on Start and every change of `Laborator.xlsx` — a copy to `backup/Laborator`, then the latest entry (bottom row with Rc decofr., Nr.bul. or Data) and the lab technician’s signature go to the journal. Once — Advanced → “Read the table”.
-- **Migration** (Advanced → “Trial / Actual migration”): Nr.bul. and Data from “Rc decofr.” (`32.8↵1B/09.01.2026`) and from “Nr.bul./Data” (`1B/05.02.2026`) move into own columns; strength — a number, date — an Excel date; merges, widths, filter and print area move along. Typos (“37..5”) stay and are listed in “Need attention”. The original stays as `Laborator Orig.xlsx`; a split table is not changed again.
+- **Migration** (Advanced → “Trial / Actual migration”): Nr.bul. and Data from “Rc decofr.” and “Rc transf.” (`32.8↵1B/09.01.2026`) and from “Nr.bul./Data” (`1B/05.02.2026`) move into own columns; strength — a number, date — an Excel date; merges, widths, filter and print area move along. “Rci transf.” and “Rc transf.” are filled the same — the second one is split, the first stays. Typos (“37..5”) stay and are listed in “Need attention”. The original stays as `Laborator Orig.xlsx` (taken — `Laborator Orig 2.xlsx`, …); a table split before without “Rc transf.” is split once more — only that column; a fully split table is not changed.
 
 ### Betsy report (Laborator → “Write”)
 
 The report — chosen manually or the latest `.docx` of the reports folder (Storage). Betsy builds pages from positioned frames, so fields are found by position (`engine/betsy/`).
 
-- **Row in the table** (`engine/laborator/LabMatch.ts`): the same element (`PO08-TIP1` = end of “Denum elem. pref.” + “Simbol”: `PREDALE POD PO 08` + `TIP 1`), Rc decofr., Nr.bul. and Data filled, Data within 3 working days before “TURNAT LA” (weekends not counted, “Data turn. elem.” not used). Of several — with the report series, then the project, then the latest Data.
-- **Row 6:** strength before “N/mm2”, date in “Data”, the lab technician’s signature in “Semnatura”; writing again replaces it.
+- **Which result** (`BetsyReport.ts`, `LAB_ROWS`): Armat sheet — “Rc decofr.” into row 6 (“Rezistenta betonului la decofrare”), Prec sheet (“PRECOMPRIMAT” in the title) — “Rc transf.” into row 7 (“…la transfer”). Only that column has to be split.
+- **Row in the table** (`engine/laborator/LabMatch.ts`): the same element (`PO08-TIP1` = end of “Denum elem. pref.” + “Simbol”: `PREDALE POD PO 08` + `TIP 1`), strength, Nr.bul. and Data filled, Data within 3 working days before “TURNAT LA” (weekends not counted, “Data turn. elem.” not used). Of several — with the report series (a range from Calitate, `968:982`, is understood too), then the project, then the latest Data.
+- **The row:** strength instead of the dots before “N/mm2” (also when the dots are split by a line break, and in a DOCX straight from Betsy, where a cell is one run with line breaks), date in “Data”, the lab technician’s signature in “Semnatura”; writing again replaces it.
 - **Safety:** copies to `backup/Laborator` and `backup/Betsy`; a report open in Word or changed during the run is not written; checked before and after replacing.
 
 ### Printing from Betsy (Calitate → “Write”, Windows)
@@ -95,9 +96,10 @@ The cells selected on the Betsy board are checked and printed to DOCX; Betsy is 
 
 - **Driver** (`windows/`): C# in Windows PowerShell 5.1 with the same COM UI Automation as pywinauto; built once in the temporary folder (for Calitate — in the background at launch); named pipe, keys via `SendInput`. Nothing to install.
 - **Start:** cursor to the screen centre, then straight to Print; the operator’s mouse is locked until the end (Esc cancels); the Somasync window is hidden until the result; Betsy is brought to the front.
-- **Checks** (`SelectionChecks.ts`; any failure — no printing): board — Pcs ≥ 1, cells = Pcs, all green, not covered (right after the snapshot, before the reports); Reinforcement order — rows = Pcs, the same Project No, Element, Description, PlasaKG, LaminatKG, ToronKG; Production order — rows = Pcs, the same Project Name, Element, Description, C1, Vol, “Sr No” consecutive, without repeats, one batch.
-- **Printing** (`BetsyUi.ts`; Betsy names, waits, pauses — `BetsySpec.ts`): template by ToronKG (> 0 — “…Prec TM”, else “…Armat TM”) → Print label → Preview → Export Document ▸ DOCX File (hover; a click exports to PDF) → Save As → “No” → Preview closed.
+- **Checks** (`SelectionChecks.ts`; any failure — no printing): board — Pcs ≥ 1, cells = Pcs, all green, not covered (right after the snapshot, before the reports; more selected than visible — the board is paged with its scroll bar, Page Down then Page Up, until all are found, and returned to where it was; Betsy may freeze for seconds while scrolling — after each scroll the board, report or template list is awaited until what is visible changes, up to 20 s, the board also until it is repainted; nothing changed — an error, not “end of the table”); Reinforcement order — rows = Pcs, the same Project No, Element, Description, PlasaKG, LaminatKG, ToronKG; Production order — rows = Pcs, the same Project Name, Element, Description, C1, Vol, “Sr No” (`1,021 of 1,242` — thousands with a comma) consecutive, without repeats, one batch.
+- **Printing** (`BetsyUi.ts` over `BetsyScreen`, `BoardReader`, `PrintMenu`, `ReportReader`, `DocxExport`; Betsy names, report columns, templates, waits, pauses, step limits — `BetsySpec.ts`): template by ToronKG (> 0 — “…Prec TM”, else “…Armat TM”) → Print label → Preview → Export Document ▸ DOCX File (hover; a click exports to PDF) → Save As → “No” → Preview closed.
 - **The sheet** (`FisaDocx.ts`): `Betsy report 01.12.2026-14.05.33 3f9a1c.docx` (time with dots — Windows forbids colons); first element kept, series as a range (`628:637`), DoP removed, matched against the selection; copy — `backup/Betsy`.
+- **Signatures** (`FisaSignature.ts`, `FISA_SIGNERS`): in “Semnatura” of the responsible person’s lines — the inspector’s into “Inginer controlul calitatii” / “Ing. Calitate” (Armat 1, 2, 3, 5, 7, 8, Prec 1, 2, 3, 6, 8, 9), the workshop’s (the signature from Advanced of the Workshop workplace) into “Sef atelier carcase armatura” (Armat 2, 9, Prec 2, 10); checked after writing; not chosen — its lines go without it (a warning).
 - **Watchdog:** every step has a time limit, as in `run.py`; “Details” shows step durations.
 - **Cancel:** “Write” → “Cancel” (tray — “Cancel writing”, while printing — Esc); stops at the next safe step, a pressed “Save” is finished; not stopped in 30 s — terminated.
 - **Sounds:** start, tick, end, a buzz on error; Advanced → System → “Writing sounds”.
@@ -105,7 +107,7 @@ The cells selected on the Betsy board are checked and printed to DOCX; Betsy is 
 
 ### Signatures
 
-Advanced of each workplace (`host/SignatureService.ts`): a PNG with a transparent background (margins trimmed, kept in `signatures/`). The lab technician’s signature goes into the Betsy report.
+Advanced of each workplace (`host/SignatureService.ts`): a PNG with a transparent background (margins trimmed, kept in `signatures/`). The lab technician’s signature goes into row 6 or 7 of the Betsy report, the inspector’s and the workshop’s — into the product sheet (frames and images — `engine/betsy/FrameDocument.ts`).
 
 ## Table storage
 
@@ -167,7 +169,7 @@ service cloud.firestore {
 - **Projects.** Processed when linked to a Sarjele sheet (Links) or with “Connect new projects automatically”.
 - **Heats.** “From the last one used” starts from the last written heat. Not enough steel — “— NO STOCK —”, not written. Yellow is removed only from heats the app filled (hidden sheet `sync-journal`).
 - **Service data.** “ID sync” in Consum and “Model ID” in Sarjele are hidden; IDs — hidden sheet `sync-registry` in Sarjele.
-- **Backups** — `backup/` next to the files: `Atelier/Consum`, `Atelier/Probe`, `Atelier/Sarjele`, `Laborator`, `Betsy` (reports and product sheets; Calitate has no tables). Restore — Advanced → “Restore from backup”; old `backups/` copies stay in the list.
+- **Backups** — `backup/` next to the files: `Atelier/Consum`, `Atelier/Probe`, `Atelier/Sarjele`, `Laborator`, `Betsy` (reports and product sheets; Calitate has no tables). Restore — Advanced → “Restore from backup”; old `backups/` copies stay in the list. Every write — sync, create sheets, restore, phone tags, lab migration, Betsy report — goes through the same guard (`engine/FileGuard.ts`): open in an editor — not written; lock; changed meanwhile — not written; backup; temporary file with a check (`engine/SafeSave.ts`).
 
 ## Manual links: links.json
 
@@ -221,7 +223,7 @@ src/
 tests/                  checks
 ```
 
-Conventions: the engine talks only through arguments, the exit code (0 — done, 1 — error, 3 — postponed, 4 — cancelled), a JSON file and stdin (cancel); texts are message codes translated by the window; imports through `@/`; comments in Russian; risky places are marked `РИСК:`.
+Conventions: the engine talks only through arguments, the exit code (0 — done, 1 — error, 3 — postponed, 4 — cancelled), a JSON file and stdin (cancel); flags and environment names — `ENGINE_FLAG` / `ENGINE_ENV` in `shared/protocol.ts`, the same on both sides; texts are message codes translated by the window; names and layout of outside files (Betsy, Consum, Sarjele, Probe, laboratory table) live in one table per module (`BetsySpec.ts`, `ConsumBook.ts`, `SarjeleBook.ts`, `LabHeader.ts`, `shared/laborator.ts`), not in the code; the window does not import `host/` or `engine/`, `shared/` imports nothing from them; imports through `@/`; comments in Russian; risky places are marked `РИСК:`.
 
 ## Known risks
 
@@ -239,6 +241,7 @@ Conventions: the engine talks only through arguments, the exit code (0 — done,
 | Writing a tag repeats the mobile app logic (`engine/lab/`) | change together with `features/uploads/xlsx/` in main |
 | Printing from Betsy follows Betsy window, menu and button names and the English interface (`BetsySpec.ts`) | another version or language — the step fails (Betsy windows in “Details”) |
 | Board cell colours (green, selection overlay) | another palette — the “all green” check fails |
+| The board is paged with its scroll bar buttons “Page Down” / “Page Up” | without them the selection beyond the board edge is not found — the “cells = Pcs” check fails |
 | Printing moves the mouse and presses keys; the mouse is locked by a low-level hook | the keyboard is not locked; if Windows refuses the hook, printing goes on without it; with different monitor scaling Betsy must be on one monitor |
 | Betsy run as administrator | Windows blocks input from a regular program (UIPI) — run Somasync with the same rights |
 

@@ -5,18 +5,19 @@
  *   sync.mjs --laborator --read <Laborator.xlsx>        (подпись лаборанта — путь в SIGNATURE)
  *
  * Таблица не меняется, но перед чтением — копия (`backup/Laborator`) в любом случае.
- * Таблица должна быть разделена (миграция): бюллетень и дата — в своих колонках справа от «Rc decofr.».
+ * «Rc decofr.» должна быть разделена (миграция): бюллетень и дата — в своих колонках справа от неё.
  * Последняя запись — нижняя строка под шапкой, где заполнено хоть одно из трёх полей: лаборант дописывает
  * таблицу вниз, а строки ниже бывают заготовлены заранее (дата и добавка без результатов).
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { message, MessageError } from '@/shared/messages'
+import { message } from '@/shared/messages'
 import { ENGINE_EXIT, type SummaryLabEntry } from '@/shared/protocol'
-import { cellValue, columnLetters, type Scalar } from '../Cells'
-import { Backups } from '../FileGuard'
+import { cellValue, columnLetters, valueText } from '../Cells'
+import { Backups, type BackupFile } from '../FileGuard'
 import type { RunReport } from '../RunReport'
-import { dateLabel, LaboratorBook, type LabLayout } from './LaboratorBook'
+import { LAB_SOURCES, resultColumns } from './LabHeader'
+import { LaboratorBook, type LabLayout } from './LaboratorBook'
 
 /** Параметры чтения. */
 export interface LabReadOptions {
@@ -27,20 +28,16 @@ export interface LabReadOptions {
   backupDays: number
 }
 
-/** Текст поля: дата — «09.01.2026», пусто — `null`. */
-function fieldText(value: Scalar): string | null {
-  if (value === null) return null
-  const text = value instanceof Date ? dateLabel(value) : String(value).trim()
-  return text || null
-}
-
 /** Последняя запись «Rc decofr.» / «Nr.bul.» / «Data» под шапкой или `null`, если ни одной нет. */
 export function latestEntry(layout: LabLayout): Omit<SummaryLabEntry, 'signature'> | null {
   const { sheet, header, decofr } = layout
+  const columns = resultColumns(decofr)
+  // текст поля: дата — «09.01.2026», пусто — `null`
+  const field = (row: number, column: number) => valueText(cellValue(sheet.getCell(row, column))) || null
   for (let row = sheet.rowCount; row > header; row--) {
-    const [value, bulletin, date] = [0, 1, 2].map((k) => fieldText(cellValue(sheet.getCell(row, decofr + k))))
+    const [value, bulletin, date] = [columns.value, columns.bulletin, columns.date].map((c) => field(row, c))
     if (value === null && bulletin === null && date === null) continue
-    return { row, cell: `${columnLetters(decofr)}${row}`, value: value ?? null, bulletin: bulletin ?? null, date: date ?? null }
+    return { row, cell: `${columnLetters(decofr)}${row}`, column: LAB_SOURCES.decofr, value: value ?? null, bulletin: bulletin ?? null, date: date ?? null }
   }
   return null
 }
@@ -63,14 +60,13 @@ export class LaboratorReader {
     const { report } = this
     const name = path.basename(file)
     // копия — до разбора: и неузнанная таблица остаётся в бэкапах
-    new Backups(backupDays).save([{ file, kind: 'laborator' }], this.stamp)
-    report.summary.backup = this.stamp
-    report.say('tech.backup', { stamp: this.stamp, files: `--laborator "${file}"` }, 'ok')
+    const backed: BackupFile[] = [{ file, kind: 'laborator' }]
+    new Backups(backupDays).save(backed, this.stamp)
+    report.backedUp(this.stamp, backed)
 
     const book = await LaboratorBook.open(fs.readFileSync(file))
     const layout = book.layout()
-    if (layout.splits.length) throw new MessageError(message('laborator.notSplit', { file: name }))
-    report.say('tech.labHeader', { sheet: layout.sheet.name, row: layout.header, columns: `${columnLetters(layout.decofr)}–${columnLetters(layout.decofr + 2)}` })
+    LaboratorBook.splitResult(layout, 'decofr', file, report)
 
     const entry = latestEntry(layout)
     if (!entry) {

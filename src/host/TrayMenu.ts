@@ -1,11 +1,11 @@
 /**
  * Значок в трее (в строке меню на macOS): состояние, «Старт / Стоп», «Запись», режим записи, последние записи журнала.
- * Тексты — на языке интерфейса. Меню перестраивается не чаще раза в 250 мс.
+ * Тексты — на языке интерфейса (коды `tray.*`). Меню перестраивается не чаще раза в `REFRESH_MS`.
  */
 import path from 'node:path'
 import { app, Menu, nativeImage, shell, Tray, type MenuItemConstructorOptions, type NativeImage } from 'electron'
 import { message, runHeadline, triggerMessage, type MessageCode } from '@/shared/messages'
-import { isCancellable, type JournalEntry } from '@/shared/protocol'
+import { APP_NAME, isCancellable, type JournalEntry } from '@/shared/protocol'
 import { canWriteBetsy, LOCALES } from '@/shared/settings'
 import type { AppPaths } from './AppPaths'
 import type { Journal } from './Journal'
@@ -17,6 +17,16 @@ import type { SyncService } from './SyncService'
 const RECENT_ENTRIES = 6
 /** Длина строки журнала в меню. */
 const LINE_CHARS = 56
+/** Меню перестраивается не чаще, мс: изменения состояния и журнала идут пачками. */
+const REFRESH_MS = 250
+
+/** Значки в `AppPaths.assets`: шаблон строки меню macOS и цветной (Windows, Linux). */
+const ICON_FILES = { template: 'trayTemplate.png', color: 'tray@2x.png' } as const
+/** Размер цветного значка, px: в трее Windows и в Linux. */
+const ICON_PX = { windows: 16, linux: 22 } as const
+
+/** Код текста трея. */
+type TrayCode = Extract<MessageCode, `tray.${string}`>
 
 /** Что умеет меню. */
 export interface TrayActions {
@@ -62,7 +72,7 @@ export class TrayMenu {
       return (e as Error).message
     }
     this.tray.setContextMenu(this.build())
-    this.tray.setToolTip('Somasync')
+    this.tray.setToolTip(APP_NAME)
     // Windows/Linux: щелчок по значку показывает / прячет окно; на macOS щелчок открывает меню
     this.tray.on('click', () => {
       if (process.platform === 'darwin') return
@@ -80,8 +90,8 @@ export class TrayMenu {
     this.timer = setTimeout(() => {
       if (!this.tray) return
       this.tray.setContextMenu(this.build())
-      this.tray.setToolTip(`Somasync — ${this.statusText()}`)
-    }, 250)
+      this.tray.setToolTip(`${APP_NAME} — ${this.statusText()}`)
+    }, REFRESH_MS)
   }
 
   /** Убирает значок. */
@@ -94,30 +104,30 @@ export class TrayMenu {
     this.tray = null
   }
 
-  /** Текст по коду `tray.*`. */
-  private t(key: string, params?: Record<string, string>): string {
-    return this.settings.text(message(`tray.${key}` as MessageCode, params))
+  /** Текст по коду `tray.*` на языке интерфейса. */
+  private t(code: TrayCode, params?: Record<string, string>): string {
+    return this.settings.text(message(code, params))
   }
 
   /** Значок: шаблон для строки меню macOS, цветной 16/22 px для Windows/Linux. */
   private icon(): NativeImage {
     if (process.platform === 'darwin') {
-      const img = nativeImage.createFromPath(path.join(this.paths.assets, 'trayTemplate.png'))
+      const img = nativeImage.createFromPath(path.join(this.paths.assets, ICON_FILES.template))
       img.setTemplateImage(true)
       return img
     }
-    const size = process.platform === 'win32' ? 16 : 22
-    return nativeImage.createFromPath(path.join(this.paths.assets, 'tray@2x.png')).resize({ width: size, height: size })
+    const size = process.platform === 'win32' ? ICON_PX.windows : ICON_PX.linux
+    return nativeImage.createFromPath(path.join(this.paths.assets, ICON_FILES.color)).resize({ width: size, height: size })
   }
 
   /** Строка состояния. */
   private statusText(): string {
     const run = this.sync.getSnapshot()
-    if (run.status === 'stopping') return this.t('stopping')
-    if (run.busy) return this.t('busy', { what: this.settings.text(triggerMessage(run.busy)) })
+    if (run.status === 'stopping') return this.t('tray.stopping')
+    if (run.busy) return this.t('tray.busy', { what: this.settings.text(triggerMessage(run.busy)) })
     const { write, workplace } = this.settings.getSnapshot()
-    if (run.status === 'watching') return this.t(workplace === 'calitate' ? 'watchingBetsy' : workplace === 'laborator' ? 'watchingLab' : write ? 'watchingWrite' : 'watchingDry')
-    return this.t('idle')
+    if (run.status === 'watching') return this.t(workplace === 'calitate' ? 'tray.watchingBetsy' : workplace === 'laborator' ? 'tray.watchingLab' : write ? 'tray.watchingWrite' : 'tray.watchingDry')
+    return this.t('tray.idle')
   }
 
   /** Запись журнала одной строкой. */
@@ -141,24 +151,24 @@ export class TrayMenu {
     const recent = this.journal.entries.slice(-RECENT_ENTRIES).reverse()
     const hhmm = (t: number) => new Date(t).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     const template: MenuItemConstructorOptions[] = [
-      { label: 'Somasync', enabled: false },
+      { label: APP_NAME, enabled: false },
       { label: this.statusText(), enabled: false },
-      ...(run.pending.length ? [{ label: this.t('pending', { files: run.pending.map((f) => path.basename(f)).join(', ') }), enabled: false }] : []),
+      ...(run.pending.length ? [{ label: this.t('tray.pending', { files: run.pending.map((f) => path.basename(f)).join(', ') }), enabled: false }] : []),
       { type: 'separator' },
-      { label: on || stopping ? this.t('stop') : this.t('start'), enabled: !stopping, click: () => (on ? this.actions.stop() : this.actions.start()) },
+      { label: on || stopping ? this.t('tray.stop') : this.t('tray.start'), enabled: !stopping, click: () => (on ? this.actions.stop() : this.actions.start()) },
       writing
-        ? { label: this.t(run.cancelling ? 'cancellingWrite' : 'cancelWrite'), enabled: !run.cancelling, click: () => this.actions.cancelWrite() }
-        : { label: this.t('betsyWrite'), enabled: canWriteBetsy(workplace) && !run.busy, click: () => this.actions.write() },
-      ...(atelier ? [{ label: this.t('write'), type: 'checkbox' as const, checked: write, enabled: !on && !stopping, click: (item: Electron.MenuItem) => this.settings.update({ write: item.checked }) }] : []),
+        ? { label: this.t(run.cancelling ? 'tray.cancellingWrite' : 'tray.cancelWrite'), enabled: !run.cancelling, click: () => this.actions.cancelWrite() }
+        : { label: this.t('tray.betsyWrite'), enabled: canWriteBetsy(workplace) && !run.busy, click: () => this.actions.write() },
+      ...(atelier ? [{ label: this.t('tray.write'), type: 'checkbox' as const, checked: write, enabled: !on && !stopping, click: (item: Electron.MenuItem) => this.settings.update({ write: item.checked }) }] : []),
       { type: 'separator' },
-      { label: this.t('journal'), enabled: false },
-      ...(recent.length ? recent.map((e) => ({ label: `${hhmm(e.t)}  ${this.entryText(e)}`, enabled: false })) : [{ label: this.t('empty'), enabled: false }]),
-      { label: this.t('openJournal'), click: () => this.window.show('home') },
-      { label: this.t('logFile'), click: () => shell.showItemInFolder(this.paths.logFile) },
+      { label: this.t('tray.journal'), enabled: false },
+      ...(recent.length ? recent.map((e) => ({ label: `${hhmm(e.t)}  ${this.entryText(e)}`, enabled: false })) : [{ label: this.t('tray.empty'), enabled: false }]),
+      { label: this.t('tray.openJournal'), click: () => this.window.show('home') },
+      { label: this.t('tray.logFile'), click: () => shell.showItemInFolder(this.paths.logFile) },
       { type: 'separator' },
-      { label: this.t('show'), click: () => this.window.show() },
+      { label: this.t('tray.show'), click: () => this.window.show() },
       { type: 'separator' },
-      { label: this.t('quit'), click: () => app.quit() },
+      { label: this.t('tray.quit'), click: () => app.quit() },
     ]
     return Menu.buildFromTemplate(template)
   }

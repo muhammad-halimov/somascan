@@ -1,10 +1,10 @@
 /**
- * Первые строки листов книги — без разбора всей книги, как `StorageService.visibleSheets`: из XML листа берутся
- * строки до `rows`, тексты — из общих строк книги (`xl/sharedStrings.xml`). Главному процессу так хватает
- * миллисекунд даже на большую таблицу (ExcelJS разбирал бы её целиком и останавливал окно).
+ * Листы книги и первые строки листов — без разбора всей книги: листы — из `xl/workbook.xml` (`visibleSheets`),
+ * из XML листа берутся строки до `rows`, тексты — из общих строк книги (`xl/sharedStrings.xml`). Главному процессу
+ * так хватает миллисекунд даже на большую таблицу (ExcelJS разбирал бы её целиком и останавливал окно).
  *
- * Нужно проверке структуры таблицы на вкладке «Хранилище»: шапку по этим строкам находит та же функция,
- * что и у движка (`engine/laborator/LabHeader`).
+ * Нужно проверке структуры таблицы на вкладке «Хранилище»: листы сверяются с тем, что читает программа, шапку
+ * по первым строкам находит та же функция, что и у движка (`engine/laborator/LabHeader`).
  */
 import JSZip from 'jszip'
 import type { SheetHead } from '@/engine/laborator/LabHeader'
@@ -20,14 +20,45 @@ const columnOf = (ref: string) => [...(/^[A-Z]+/.exec(ref)?.[0] ?? '')].reduce((
 /** Путь части книги по ссылке из `workbook.xml.rels`: «worksheets/sheet1.xml» или «/xl/worksheets/sheet1.xml». */
 const partPath = (target: string) => (target.startsWith('/') ? target.slice(1) : `xl/${target}`)
 
+/** Список листов книги. */
+const WORKBOOK = 'xl/workbook.xml'
+
+/** Состояния скрытого листа (`state` у `<sheet>`). */
+const HIDDEN_STATES: readonly string[] = ['hidden', 'veryHidden']
+
+/** Лист из `xl/workbook.xml`: имя, скрыт ли, id связи с его частью (`r:id`). */
+interface WorkbookSheet {
+  name: string
+  hidden: boolean
+  rid: string
+}
+
+/** Листы книги по порядку — из XML `xl/workbook.xml`. */
+const sheetsOf = (workbook: string): WorkbookSheet[] =>
+  [...workbook.matchAll(/<sheet\b[^>]*>/g)].map(([tag]) => ({
+    name: unescape(attr(tag, 'name') ?? ''),
+    hidden: HIDDEN_STATES.includes(attr(tag, 'state') ?? ''),
+    rid: attr(tag, 'r:id') ?? '',
+  }))
+
+/**
+ * Видимые листы книги (без скрытых), по порядку.
+ * @throws Книга без `xl/workbook.xml` (не таблица Excel) — ошибка чтения, как у испорченного файла.
+ */
+export async function visibleSheets(bytes: Uint8Array): Promise<string[]> {
+  const zip = await JSZip.loadAsync(bytes)
+  const workbook = await zip.file(WORKBOOK)!.async('string')
+  return sheetsOf(workbook).filter((s) => !s.hidden).map((s) => s.name)
+}
+
 /** Первые `rows` строк каждого листа книги (по порядку листов). */
 export async function workbookHead(bytes: Uint8Array, rows: number): Promise<SheetHead[]> {
   const zip = await JSZip.loadAsync(bytes)
   const read = (name: string) => zip.file(name)?.async('string') ?? Promise.resolve('')
-  const [workbook, rels, shared] = await Promise.all([read('xl/workbook.xml'), read('xl/_rels/workbook.xml.rels'), read('xl/sharedStrings.xml')])
+  const [workbook, rels, shared] = await Promise.all([read(WORKBOOK), read('xl/_rels/workbook.xml.rels'), read('xl/sharedStrings.xml')])
   const strings = [...shared.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map((m) => richText(m[1]!))
   const targets = new Map([...rels.matchAll(/<Relationship\b[^>]*>/g)].map((m) => [attr(m[0], 'Id') ?? '', attr(m[0], 'Target') ?? '']))
-  const sheets = [...workbook.matchAll(/<sheet\b[^>]*>/g)].map((m) => ({ name: unescape(attr(m[0], 'name') ?? ''), target: targets.get(attr(m[0], 'r:id') ?? '') ?? '' }))
+  const sheets = sheetsOf(workbook).map(({ name, rid }) => ({ name, target: targets.get(rid) ?? '' }))
   return Promise.all(sheets.map(async ({ name, target }) => ({ name, rows: target ? sheetHead(await read(partPath(target)), strings, rows) : new Map() })))
 }
 

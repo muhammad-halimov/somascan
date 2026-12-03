@@ -25,7 +25,7 @@
 import path from 'node:path'
 import { message, type Message } from '@/shared/messages'
 import type { ActionResult, RunTrigger } from '@/shared/protocol'
-import { deskFile, deskOf } from '@/shared/settings'
+import { deskFile, deskOf, MIN_INTERVAL_SEC } from '@/shared/settings'
 import { fileStamp, openInEditor } from './files'
 import type { Journal } from './Journal'
 import type { SettingsStore } from './SettingsStore'
@@ -51,6 +51,16 @@ export interface BetsyWatch {
   stop(): void
 }
 
+/** Службы, с которыми работает слежение (задаёт `HostServices`). */
+export interface WatchLinks {
+  /** Consum в удалённом хранилище. */
+  remote?: RemoteConsums | null
+  /** Мост с телефонами. */
+  bridge?: BridgeTick | null
+  /** Просмотр Betsy у контроля качества. */
+  betsy?: BetsyWatch | null
+}
+
 /** Пауза. */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -64,21 +74,24 @@ export class ConsumWatcher {
   private watching = false
   /** Последний снимок: файл → «время:размер». */
   private lastSnap: Record<string, string | null> = {}
-  /** Consum в удалённом хранилище (задаёт `HostServices`). */
-  remote: RemoteConsums | null = null
-  /** Мост с телефонами (задаёт `HostServices`). */
-  bridge: BridgeTick | null = null
-  /** Просмотр Betsy у контроля качества (задаёт `HostServices`). */
-  betsy: BetsyWatch | null = null
+  /** Consum в удалённом хранилище. */
+  private readonly remote: RemoteConsums | null
+  /** Мост с телефонами. */
+  private readonly bridge: BridgeTick | null
+  /** Просмотр Betsy у контроля качества. */
+  private readonly betsy: BetsyWatch | null
   /** Идёт проверка. */
   private ticking = false
   /** Просили проверить сейчас, пока шла проверка: следующая — сразу после неё. */
   private wakeRequested = false
 
-  constructor(settings: SettingsStore, journal: Journal, sync: SyncService) {
+  constructor(settings: SettingsStore, journal: Journal, sync: SyncService, links: WatchLinks = {}) {
     this.settings = settings
     this.journal = journal
     this.sync = sync
+    this.remote = links.remote ?? null
+    this.bridge = links.bridge ?? null
+    this.betsy = links.betsy ?? null
   }
 
   /** Идёт ли слежение. */
@@ -113,7 +126,7 @@ export class ConsumWatcher {
     const s = this.settings.getSnapshot()
     this.watching = true
     this.settings.update({ running: true })
-    this.sync.patch({ status: 'watching', nextCheckAt: null })
+    this.sync.setWatch({ status: 'watching', nextCheckAt: null })
     const watch = this.atelier ? (s.write ? 'event.watchWrite' : 'event.watchDry') : this.calitate ? 'event.watchBetsy' : 'event.watchLab'
     this.journal.event('info', message(watch, { seconds: s.intervalSec }))
     this.lastSnap = await this.snapAll()
@@ -142,9 +155,9 @@ export class ConsumWatcher {
   scheduleNext(): void {
     if (this.timer) clearTimeout(this.timer)
     if (!this.watching) return
-    const ms = this.wakeRequested ? 0 : Math.max(2, this.settings.getSnapshot().intervalSec) * 1000
+    const ms = this.wakeRequested ? 0 : Math.max(MIN_INTERVAL_SEC, this.settings.getSnapshot().intervalSec) * 1000
     this.wakeRequested = false
-    this.sync.patch({ nextCheckAt: Date.now() + ms })
+    this.sync.setWatch({ nextCheckAt: Date.now() + ms })
     this.timer = setTimeout(() => void this.tick(), ms)
   }
 
@@ -152,14 +165,14 @@ export class ConsumWatcher {
   stop({ persist = true }: { persist?: boolean } = {}): void {
     if (persist) this.settings.update({ running: false })
     if (!this.watching) {
-      this.sync.patch({ status: 'idle' })
+      this.sync.setWatch({ status: 'idle' })
       return
     }
     this.watching = false
     if (this.timer) clearTimeout(this.timer)
-    this.sync.patch({ nextCheckAt: null })
+    this.sync.setWatch({ nextCheckAt: null })
     if (this.sync.getSnapshot().busy) {
-      this.sync.patch({ status: 'stopping' })
+      this.sync.setWatch({ status: 'stopping' })
       this.journal.event('info', message('event.stopping'))
     } else this.finishStop()
   }
@@ -208,7 +221,7 @@ export class ConsumWatcher {
 
   /** Сравнивает таблицы со снимком, запускает прогоны, затем (у цеха) мост с телефонами; у качества — просмотр Betsy. */
   private async check(): Promise<void> {
-    this.sync.patch({ lastCheckAt: Date.now() })
+    this.sync.setWatch({ lastCheckAt: Date.now() })
     // идёт печать из Betsy — доску не трогаем
     if (this.calitate) return this.sync.getSnapshot().busy ? undefined : this.betsy?.tick()
     const atelier = this.atelier
@@ -222,10 +235,9 @@ export class ConsumWatcher {
       if (v === null) {
         if (prev !== null && prev !== undefined) this.journal.event('warn', message('event.fileGone', { file }))
         this.lastSnap[f] = null
-      } else if (v !== prev && v === this.sync.ownWrites.get(f)) {
+      } else if (v !== prev && this.sync.takeOwnWrite(f, v)) {
         // программа сама записала ID в этот Consum — это не изменение от оператора
         this.lastSnap[f] = v
-        this.sync.ownWrites.delete(f)
       } else if (v !== prev) {
         if (prev === null) this.journal.event('info', message('event.fileBack', { file }))
         changed.push(f)
@@ -256,7 +268,7 @@ export class ConsumWatcher {
   private finishStop(): void {
     if (this.watching) return
     this.betsy?.stop()
-    this.sync.patch({ status: 'idle', nextCheckAt: null })
+    this.sync.setWatch({ status: 'idle', nextCheckAt: null })
     this.journal.event('info', message('event.watchStopped'))
   }
 }

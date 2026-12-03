@@ -2,13 +2,12 @@
  * Всё, что прогон знает о файлах: прочитанные Probe, Sarjele и Consum, проекты и связи элементов с блоками.
  * Собирается одинаково для записи и для вкладки «Связи» (`scan`).
  */
-import path from 'node:path'
 import { bestMatch, intersects, matchProject, similarity, titleTokens } from '@/shared/names'
 import type { EngineScan, ScanElement } from '@/shared/protocol'
 import { ConsumBook, type ConsumItem } from './books/ConsumBook'
 import { ProbeBook } from './books/ProbeBook'
 import { REGISTRY_SHEET, SarjeleBook } from './books/SarjeleBook'
-import type { EngineOptions } from './EngineOptions'
+import { sourceName, type EngineOptions } from './EngineOptions'
 import { ElementLinker, linkKey, LinksFile, Ownership, type Links } from './planning/ElementLinker'
 import { Planner, type Resolution } from './planning/Planner'
 import { ProjectCatalog } from './planning/ProjectCatalog'
@@ -51,19 +50,18 @@ export class Workspace {
     const catalog = new ProjectCatalog(options.projects)
     const [probe, sarjele, consum] = await Promise.all([
       ProbeBook.read(options.probe, { sheets: options.probeSheets, explicit: options.probeSheetsExplicit, year: options.year }),
-      SarjeleBook.read(options.sarjele),
+      SarjeleBook.read(options.sarjele, options.today),
       ConsumBook.read(options.consum, (raw) => catalog.match(raw)?.project.name ?? null),
     ])
     for (const w of probe.warnings) report.warning(w)
     report.say('tech.idColumn', consum.idColumn.describe)
-    catalog.sheetNames = sarjele.sheets
     // новый проект в Consum (название вписано в готовый слот) подключается сам
-    const adopted = catalog.adopt(consum.projects, options.autoProjects)
+    const adopted = catalog.adopt(consum.projects, options.autoProjects, sarjele.sheets)
     for (const it of consum.items) {
       const name = it.rawProject ? adopted.get(it.rawProject) : undefined
       if (name) it.project = name
     }
-    const source = path.basename(options.consum || '')
+    const source = sourceName(options)
     const ownership = new Ownership(source, options.activeSources, consum.period.key)
     // испорченный links.json — ошибка прогона (MessageError): без него пропали бы @skip и ручные привязки
     const linksFile = LinksFile.read(options.linksFile)

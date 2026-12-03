@@ -1,15 +1,14 @@
 /**
  * Проекты прогона: настроенные в программе плюс новые, которые движок подключил сам из Consum.
  *
- * Новый проект в Consum (название вписано в готовый слот) получает лист Sarjele: похожий по названию, иначе —
- * новый с этим именем (создаётся при записи). Так оператору не нужно ничего настраивать для нового объекта.
+ * Новый проект в Consum (название вписано в готовый слот) получает лист Sarjele: похожий по названию (кроме
+ * запасных листов и реестра), иначе — новый с этим именем (создаётся при записи). Так оператору не нужно ничего
+ * настраивать для нового объекта.
  */
 import { bestMatch, idPrefix, matchProject, projectKey, safeSheetName, type ProjectMatch } from '@/shared/names'
 import type { EngineProject } from '../EngineOptions'
-import { REGISTRY_SHEET } from '../books/SarjeleBook'
+import { isSpareSheetName, REGISTRY_SHEET } from '../books/SarjeleBook'
 
-/** Запасные листы Sarjele («1», «new», «шаблон») — не берутся как похожие по названию. */
-const SPARE_SHEET = /^(\d+|new|template|шаблон)$/i
 /** Служебные «названия» в колонке проектов Consum, которые не проекты. */
 const NOT_A_PROJECT = /^(proiect|project|nume proiect|total)$/i
 
@@ -25,8 +24,8 @@ export class ProjectCatalog {
   readonly projects: EngineProject[]
   /** Проекты программы, чьи названия есть в этом Consum. */
   readonly present = new Set<string>()
-  /** Листы Sarjele (после чтения). */
-  sheetNames: string[] = []
+  /** Листы Sarjele: задаются в `adopt`. */
+  private sheetNames: readonly string[] = []
   /** @param projects Настроенные проекты. */
   constructor(projects: readonly EngineProject[]) {
     this.projects = [...projects]
@@ -60,9 +59,12 @@ export class ProjectCatalog {
 
   /**
    * Отмечает проекты, которые есть в Consum, и подключает новые (если разрешено).
+   * @param sheetNames Листы Sarjele: по ним новый проект получает похожий лист, по ним же `missingSheets`.
    * @returns Подключённые проекты: «как в Consum» → имя проекта.
    */
-  adopt(raw: readonly RawProject[], autoProjects: boolean): Map<string, string> {
+  adopt(raw: readonly RawProject[], autoProjects: boolean, sheetNames: readonly string[]): Map<string, string> {
+    this.sheetNames = sheetNames
+    const candidates = sheetNames.filter((n) => !isSpareSheetName(n) && n !== REGISTRY_SHEET)
     const added = new Map<string, string>()
     for (const p of raw) {
       const m = this.match(p.name)
@@ -71,7 +73,7 @@ export class ProjectCatalog {
         continue
       }
       if (!p.visible || !autoProjects || NOT_A_PROJECT.test(p.name.trim()) || !safeSheetName(p.name)) continue
-      const like = bestMatch(p.name, this.sheetNames.filter((n) => !SPARE_SHEET.test(n) && n !== REGISTRY_SHEET), projectKey, 0.8)
+      const like = bestMatch(p.name, candidates, projectKey, 0.8)
       const project: EngineProject = { name: p.name, aliases: [], sheet: like?.name ?? safeSheetName(p.name), prefix: '', enabled: true, create: true, auto: true }
       this.projects.push(project)
       this.present.add(project.name)

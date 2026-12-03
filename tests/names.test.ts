@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { autoIdPrefix, bestMatch, idPrefix, matchProject, safeSheetName, similarity, titleTokens } from '../src/shared/names'
+import { autoIdPrefix, bestMatch, cleanIdPrefix, idPrefix, matchProject, safeSheetName, similarity, titleTokens } from '../src/shared/names'
 
 const projects = [
   { name: 'PETRA DATE', aliases: ['Petra_2025'] },
@@ -36,6 +36,8 @@ test('буквы ID и имя листа', () => {
   assert.equal(autoIdPrefix('Объект'), 'XX')
   assert.equal(idPrefix('NORD INFRA', 'ab1c'), 'ABC')
   assert.equal(idPrefix('NORD INFRA', 'q'), 'QX')
+  assert.equal(idPrefix('NORD INFRA', '12'), 'NI', 'без латинских букв — подбираются по названию')
+  assert.equal(cleanIdPrefix('ab-1cd'), 'ABC')
   assert.equal(safeSheetName('A/B:C*D?'), 'A B C D')
   assert.equal(safeSheetName('x'.repeat(40)).length, 31)
 })

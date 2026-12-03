@@ -1,33 +1,25 @@
 /**
  * Плоский список: строки без карточек, разделённые тонкими линиями; строка может быть кнопкой
- * или переключателем (`Switch` справа).
+ * или переключателем (`Switch` справа), в том числе переключателем под замком (`LockedSwitchItem`).
  */
-import type { AriaRole, ReactNode } from 'react'
+import type { ReactNode } from 'react'
+import { LockButton } from './Button'
 import './List.css'
 
 /** Свойства `List`. */
 export interface ListProps {
   /** Пункты списка (`ListItem`). */
   children: ReactNode
-  /** Роль контейнера: например, `radiogroup` для выбора одного пункта. */
-  role?: AriaRole
   /** Доступное имя списка. */
   label?: string
-  /** Делает пункты неактивными (только просмотр). */
-  disabled?: boolean
   /** Дополнительный CSS-класс (например, для ограничения высоты). */
   className?: string
 }
 
 /** Плоский список в стиле Material: строки без карточек, разделённые тонкими линиями. */
-export function List({ children, role, label, disabled = false, className = '' }: ListProps) {
+export function List({ children, label, className = '' }: ListProps) {
   return (
-    <ul
-      className={`list${disabled ? ' is-disabled' : ''}${className ? ` ${className}` : ''}`}
-      role={role}
-      aria-label={label}
-      aria-disabled={disabled || undefined}
-    >
+    <ul className={`list${className ? ` ${className}` : ''}`} aria-label={label}>
       {children}
     </ul>
   )
@@ -39,8 +31,6 @@ export interface ListItemProps {
   primary: ReactNode
   /** Второстепенный текст под основным. */
   secondary?: ReactNode
-  /** Цвет второстепенного текста: обычный или как у ошибки. */
-  secondaryTone?: 'default' | 'error'
   /** Элемент слева (иконка статуса). */
   leading?: ReactNode
   /** Элемент справа (галочка, кнопка). */
@@ -59,15 +49,13 @@ export interface ListItemProps {
   className?: string
   /** Строка раскрывает шторку: состояние для `aria-expanded`. */
   expanded?: boolean
-  /** Id элемента, который строка раскрывает (`aria-controls`). */
-  controls?: string
 }
 
 /**
  * Строка списка. С `onClick` вся строка — кнопка; без него — просто строка
  * (в `trailing` можно положить свою кнопку, например «удалить»).
  */
-export function ListItem({ primary, secondary, secondaryTone = 'default', leading, trailing, aside, selected = false, disabled = false, onClick, itemRole, className = '', expanded, controls }: ListItemProps) {
+export function ListItem({ primary, secondary, leading, trailing, aside, selected = false, disabled = false, onClick, itemRole, className = '', expanded }: ListItemProps) {
   // у переключателей состояние показывает сам переключатель — строку не выделяем
   const classes = `list-item${selected && itemRole !== 'checkbox' ? ' is-selected' : ''}${className ? ` ${className}` : ''}`
   const content = (
@@ -75,7 +63,7 @@ export function ListItem({ primary, secondary, secondaryTone = 'default', leadin
       {leading && <span className="list-item-leading">{leading}</span>}
       <span className="list-item-text">
         <span className="list-item-primary">{primary}</span>
-        {secondary && <span className={`list-item-secondary${secondaryTone === 'error' ? ' is-error' : ''}`}>{secondary}</span>}
+        {secondary && <span className="list-item-secondary">{secondary}</span>}
       </span>
       {trailing && <span className="list-item-trailing">{trailing}</span>}
     </>
@@ -89,7 +77,6 @@ export function ListItem({ primary, secondary, secondaryTone = 'default', leadin
         role={itemRole}
         aria-checked={itemRole === 'radio' || itemRole === 'checkbox' ? selected : undefined}
         aria-expanded={expanded}
-        aria-controls={controls}
         className={`${classes} is-interactive`}
         disabled={disabled}
         onClick={onClick}
@@ -107,5 +94,54 @@ export function Switch({ on }: { on: boolean }) {
     <span className={`switch${on ? ' is-on' : ''}`} aria-hidden="true">
       <i />
     </span>
+  )
+}
+
+/** Свойства `LockedSwitchItem`. */
+export interface LockedSwitchItemProps {
+  /** Основной текст. */
+  primary: ReactNode
+  /** Второстепенный текст под основным. */
+  secondary?: ReactNode
+  /** Иконка слева. */
+  leading?: ReactNode
+  /** Включено ли. */
+  on: boolean
+  /** Переключает (строкой или самим переключателем). */
+  onToggle: () => void
+  /** Замок закрыт: переключить нельзя. Состояние замка — у вызывающего: замок может закрывать и другие поля. */
+  locked: boolean
+  /** Открывает или закрывает замок. */
+  onLockToggle: () => void
+  /** Подпись замка, когда он закрыт («Открыть …»). */
+  unlockLabel: string
+  /** Подпись замка, когда он открыт («Закрыть …»). */
+  lockLabel: string
+}
+
+/**
+ * Строка-переключатель под замком: пока замок закрыт, строка и переключатель недоступны. Справа — замок, за ним
+ * переключатель отдельной кнопкой (строку тоже можно нажать): вложить кнопку в кнопку нельзя.
+ */
+export function LockedSwitchItem({ primary, secondary, leading, on, onToggle, locked, onLockToggle, unlockLabel, lockLabel }: LockedSwitchItemProps) {
+  return (
+    <ListItem
+      itemRole="checkbox"
+      leading={leading}
+      primary={primary}
+      secondary={secondary}
+      selected={on}
+      disabled={locked}
+      aside={
+        <>
+          <LockButton locked={locked} label={locked ? unlockLabel : lockLabel} onToggle={onLockToggle} />
+          {/* переключатель справа от замка — отдельной кнопкой (строку тоже можно нажать) */}
+          <button type="button" className="switch-btn" tabIndex={-1} aria-hidden="true" disabled={locked} onClick={onToggle}>
+            <Switch on={on} />
+          </button>
+        </>
+      }
+      onClick={onToggle}
+    />
   )
 }

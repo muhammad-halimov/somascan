@@ -5,12 +5,19 @@
  *
  * Связь с окнами Windows (`WinDriver`) поднимается в фоне — «Старт» её не ждёт (первый запуск драйвера — с компиляцией),
  * её ждёт первая проверка; держится всё слежение; не поднялась или оборвалась — заново при следующей проверке.
- * Мышь не трогается и Betsy вперёд не выводится: доска, закрытая другим окном, — так и пишется.
+ * Мышь не трогается и Betsy вперёд не выводится: доска, закрытая другим окном, — так и пишется. Доска не листается:
+ * выделенное за краем доски проверит «Запись» (там доска листается), слежение смотрит видимые.
+ *
+ * РИСК: этот код движка (`engine/betsy/print`) работает не в отдельном процессе движка, а в главном: дочерний процесс
+ * Windows PowerShell (драйвер окон), именованный канал и UI Automation. Ожидание ответов асинхронное — зависший драйвер
+ * держит только проверку слежения, но сбой драйвера или канала, не пойманный здесь, попадает в главный процесс
+ * (окно и трей), а не в прогон движка.
  */
 import { message, MessageError, type Message } from '@/shared/messages'
 import type { DeskLog } from '@/engine/betsy/print/BetsyDesk'
 import { BetsyUi } from '@/engine/betsy/print/BetsyUi'
 import { WinDriver, WinDriverError } from '@/engine/betsy/print/windows/WinDriver'
+import { canPrintBetsy } from '@/shared/settings'
 import type { Journal } from './Journal'
 
 /** Подробности работы с окнами слежению не нужны. */
@@ -46,7 +53,7 @@ export class BetsyObserver {
    * и закрывает. Один раз за запуск программы, только в Windows; не вышло — попробует первая «Запись».
    */
   prepare(): void {
-    if (this.prepared || process.platform !== 'win32') return
+    if (this.prepared || !canPrintBetsy(process.platform)) return
     this.prepared = true
     WinDriver.start().then(
       (driver) => driver.close(),
@@ -57,7 +64,7 @@ export class BetsyObserver {
   /** Начало слежения: связь с окнами поднимается в фоне. @returns Почему нельзя (не Windows) или `null`. */
   async start(): Promise<Message | null> {
     this.stop()
-    if (process.platform !== 'win32') return message('betsyPrint.windowsOnly')
+    if (!canPrintBetsy(process.platform)) return message('betsyPrint.windowsOnly')
     void this.connect()
     return null
   }
@@ -102,11 +109,13 @@ export class BetsyObserver {
       if (status.text === this.lastStatus) return
       this.lastStatus = status.text
       if (status.pcs < 1) return this.report('info', message('betsyPrint.watchCleared'))
-      const board = await ui.board(false)
+      const board = await ui.visibleBoard()
       const notGreen = board.selected.filter((c) => c.state !== 'green').length
       if (board.covered) return this.report('warn', message('betsyPrint.watchCovered', { pcs: status.pcs }))
-      if (board.selected.length !== status.pcs) return this.report('warn', message('betsyPrint.watchMismatch', { pcs: status.pcs, cells: board.selected.length }))
       if (notGreen) return this.report('warn', message('betsyPrint.watchNotGreen', { pcs: status.pcs, bad: notGreen }))
+      // видна часть выделенного: видимые зелёные, остальное — при «Записи»
+      if (board.selected.length < status.pcs) return this.report('info', message('betsyPrint.watchPartly', { pcs: status.pcs, cells: board.selected.length }))
+      if (board.selected.length !== status.pcs) return this.report('warn', message('betsyPrint.watchMismatch', { pcs: status.pcs, cells: board.selected.length }))
       this.report('ok', message('betsyPrint.watchGreen', { pcs: status.pcs }))
     } catch (e) {
       this.lastStatus = null

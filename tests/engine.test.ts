@@ -4,14 +4,19 @@
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import ExcelJS from 'exceljs'
 import { ConsumBook } from '../src/engine/books/ConsumBook'
-import { ProbeBook } from '../src/engine/books/ProbeBook'
-import { SarjeleBook } from '../src/engine/books/SarjeleBook'
+import { patchIds } from '../src/engine/books/ConsumIdPatcher'
+import { ProbeBook, YELLOW } from '../src/engine/books/ProbeBook'
+import { reconcileRows, SarjeleBook } from '../src/engine/books/SarjeleBook'
+import { decodeRange, hasFill, parseBlockDate } from '../src/engine/Cells'
 import { parseEngineOptions } from '../src/engine/EngineOptions'
+import { Backups, FileLock } from '../src/engine/FileGuard'
 import { MemorySink, type TextSink } from '../src/engine/RunReport'
-import { formatIn, type Message } from '../src/shared/messages'
+import { formatIn, MessageError, type Message } from '../src/shared/messages'
 import { SyncEngine } from '../src/engine/SyncEngine'
 import { ENGINE_EXIT, type RunSummary, type TechLevel } from '../src/shared/protocol'
 import { makeWorkspace, PROJECT, writeConsum, type Workspace } from './fixtures'
@@ -186,4 +191,144 @@ test('links.json: блока с таким заголовком нет или к
   const r = await run(ws, [])
   assert.deepEqual(r.json?.skipped.map((s) => s.reason.code), ['skip.linkNotFound', 'skip.linkUnknown'])
   assert.equal(r.json?.blocks.length, 0)
+})
+
+test('Probe: шапка без регистра и диакритики, закрашивается та колонка «Sarja», из которой прочитана плавка', async () => {
+  const ws = await makeWorkspace()
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('2026')
+  ;['Nr. Crt.', 'Cantitate', 'Șarja', 'Producător', 'Bobina', 'Bara', 'Sarja veche'].forEach((h, i) => (sheet.getCell(5, 1 + i).value = h))
+  sheet.getCell(7, 1).value = 1
+  sheet.getCell(7, 2).value = '500Kg'
+  sheet.getCell(7, 3).value = 'H900'
+  sheet.getCell(7, 4).value = 'ALFA'
+  sheet.getCell(7, 5).value = 8
+  sheet.getCell(7, 7).value = 'старая'
+  await wb.xlsx.writeFile(ws.probe)
+
+  const probe = await ProbeBook.read(ws.probe, { sheets: ['2026'], explicit: true, year: 2026 })
+  assert.deepEqual(probe.warnings, [])
+  assert.deepEqual({ ...probe.heats.get('H900'), rows: undefined }, { sarja: 'H900', producer: 'ALFA', dia: 8, form: 'Bobina', supplied: 500, rows: undefined, closed: false, order: 0 })
+
+  const book = new ExcelJS.Workbook()
+  await book.xlsx.readFile(ws.probe)
+  probe.paint(book, new Set(['H900']), new Set())
+  assert.ok(hasFill(book.getWorksheet('2026')!.getCell(7, 3), YELLOW), 'жёлтая — колонка плавок (C)')
+  assert.ok(!hasFill(book.getWorksheet('2026')!.getCell(7, 7), YELLOW), 'вторая «Sarja…» правее не тронута')
+  await book.xlsx.writeFile(ws.probe)
+  const again = await ProbeBook.read(ws.probe, { sheets: ['2026'], explicit: true, year: 2026 })
+  assert.equal(again.heats.get('H900')!.closed, true)
+  assert.ok(again.journal.has('H900'))
+})
+
+test('сверка блока: снятие, прибавка в ту же плавку, новая строка после своего кода, строки с 0 кг убираются', () => {
+  const rows = [
+    { r: 4, model: 'A', sarja: 'H1', kg: 100 },
+    { r: 5, model: 'B', sarja: 'H2', kg: 50 },
+    { r: 6, model: 'C', sarja: 'H3', kg: 30 },
+  ]
+  const out = reconcileRows(rows, [{ row: { r: 5 }, take: 50 }], [{ model: 'A', sarja: 'H1', kg: 10 }, { model: 'A', sarja: 'H9', kg: 5 }], (a) => ({ model: a.model, sarja: a.sarja, kg: a.kg }))
+  assert.deepEqual(out, [{ r: 4, model: 'A', sarja: 'H1', kg: 110 }, { model: 'A', sarja: 'H9', kg: 5 }, { r: 6, model: 'C', sarja: 'H3', kg: 30 }])
+  assert.equal(rows[0]!.kg, 100, 'исходные строки не меняются')
+})
+
+test('Consum: листа нет — ошибка с кодом сообщения (текст по-русски для журнала)', async () => {
+  const ws = await makeWorkspace()
+  const consum = await ConsumBook.read(ws.consum, () => PROJECT)
+  await assert.rejects(
+    patchIds(ws.consum, { sheetName: 'Нет такого', col: consum.idColumn.col, header: null, ids: new Map(), look: consum.idColumn.look }),
+    (e: unknown) => e instanceof MessageError && e.msg.code === 'error.noConsumSheet' && /нет листа «Нет такого»/.test(e.message),
+  )
+})
+
+test('дата блока: без года — от даты прогона (позже неё — прошлый год), «206» — 2026, непонятный год — нет даты', async () => {
+  const day = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d))
+  const today = new Date(2026, 11, 3)
+  assert.deepEqual(parseBlockDate('22.08', today), day(2026, 8, 22))
+  assert.deepEqual(parseBlockDate('03.12', today), day(2026, 12, 3), 'сегодня — этот год')
+  assert.deepEqual(parseBlockDate('15.12', today), day(2025, 12, 15), 'позже сегодня — прошлый год')
+  assert.deepEqual(parseBlockDate('22.08', new Date(2027, 8, 1)), day(2027, 8, 22), 'год — от даты прогона, не 2026')
+  assert.deepEqual(parseBlockDate('21.02.206', today), day(2026, 2, 21), 'пропущенная цифра года')
+  assert.deepEqual(parseBlockDate('11.09.26', today), day(2026, 9, 11))
+  assert.deepEqual(parseBlockDate('06,10,2025', today), day(2025, 10, 6))
+  for (const bad of ['21.02.196', '21.02.026', 'REC_MB145', '7buc', '']) assert.equal(parseBlockDate(bad, today), null, bad)
+  // дата прогона доходит до блоков Sarjele
+  const ws = await makeWorkspace()
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.readFile(ws.sarjele)
+  wb.getWorksheet(PROJECT)!.getCell('G2').value = '15.12'
+  await wb.xlsx.writeFile(ws.sarjele)
+  assert.deepEqual((await SarjeleBook.read(ws.sarjele, today)).blocks[0]!.date, day(2025, 12, 15))
+  assert.deepEqual((await SarjeleBook.read(ws.sarjele, new Date(2026, 11, 20))).blocks[0]!.date, day(2026, 12, 15))
+})
+
+test('адрес ячейки не разобран — ошибка с кодом сообщения', () => {
+  assert.throws(() => decodeRange('A1:??'), (e: unknown) => e instanceof MessageError && e.msg.code === 'error.cellRef' && e.msg.params?.ref === '??')
+})
+
+test('создание листов: Sarjele открыт или занят — листы не создаются, файл и бэкапы не тронуты; иначе — бэкап и лист', async () => {
+  const ws = await makeWorkspace()
+  const projects = [...(JSON.parse(ws.env.PROJECTS_CFG!) as object[]), { name: 'NOU', aliases: [], sheet: 'NOU', prefix: 'NU', enabled: true, create: true }]
+  const env = { PROJECTS_CFG: JSON.stringify(projects) }
+  const before = fs.readFileSync(ws.sarjele)
+  const lock = path.join(ws.dir, '.~lock.Sarjele.xlsx#')
+  fs.writeFileSync(lock, '')
+  const open = await run(ws, ['--create-sheets', '--apply'], env)
+  assert.equal(open.code, ENGINE_EXIT.error)
+  assert.deepEqual(open.json?.error, { code: 'error.fileOpen', params: { file: 'Sarjele.xlsx' } })
+  fs.rmSync(lock)
+  const held = new FileLock(ws.sarjele)
+  held.acquire()
+  const busy = await run(ws, ['--create-sheets', '--apply'], env)
+  held.release()
+  assert.equal(busy.json?.error?.code, 'error.fileBusy')
+  assert.deepEqual(fs.readFileSync(ws.sarjele), before)
+  assert.ok(!fs.existsSync(path.join(ws.dir, 'backup')), 'бэкапа нет: запись не начиналась')
+  const done = await run(ws, ['--create-sheets', '--apply'], env)
+  assert.equal(done.code, ENGINE_EXIT.ok)
+  assert.deepEqual(done.json?.sheets, ['NOU'])
+  assert.ok((await SarjeleBook.read(ws.sarjele)).sheets.includes('NOU'))
+  assert.equal(Backups.stamps({ file: ws.sarjele, kind: 'sarjele' }).length, 1)
+})
+
+test('откат: таблица открыта или занята — откат не выполняется, файлы не тронуты', async () => {
+  const ws = await makeWorkspace()
+  await run(ws, ['--apply'])
+  const [stamp] = Backups.stamps({ file: ws.sarjele, kind: 'sarjele' })
+  const written = fs.readFileSync(ws.sarjele)
+  const restore = async () => {
+    const jsonOut = path.join(ws.dir, `restore-${Date.now()}-${Math.random()}.json`)
+    const code = await new SyncEngine(parseEngineOptions(['--restore', stamp!, ws.sarjele, ws.probe, ws.consum], { ...ws.env, JSON_OUT: jsonOut }), new MemorySink()).run()
+    return { code, json: JSON.parse(fs.readFileSync(jsonOut, 'utf8')) as RunSummary }
+  }
+  const lock = path.join(ws.dir, '~$Probe.xlsx')
+  fs.writeFileSync(lock, '')
+  const open = await restore()
+  assert.equal(open.code, ENGINE_EXIT.error)
+  assert.deepEqual(open.json.error, { code: 'error.fileOpen', params: { file: 'Probe.xlsx' } })
+  fs.rmSync(lock)
+  const held = new FileLock(ws.consum)
+  held.acquire()
+  const busy = await restore()
+  held.release()
+  assert.equal(busy.json.error?.code, 'error.fileBusy')
+  assert.deepEqual(fs.readFileSync(ws.sarjele), written)
+  assert.deepEqual(Backups.stamps({ file: ws.sarjele, kind: 'sarjele' }), [stamp], 'состояние перед откатом не сохранялось')
+  assert.equal((await restore()).code, ENGINE_EXIT.ok)
+  assert.notDeepEqual(fs.readFileSync(ws.sarjele), written)
+})
+
+test('параметры не заданы — ошибка параметров в итоге', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'somasync-usage-'))
+  const usage = async (argv: string[]) => {
+    const jsonOut = path.join(dir, 'out.json')
+    const sink = new MemorySink()
+    const code = await new SyncEngine(parseEngineOptions(argv, { JSON_OUT: jsonOut }), sink).run()
+    return { code, error: (JSON.parse(fs.readFileSync(jsonOut, 'utf8')) as RunSummary).error?.code, text: sink.lines.join('\n') }
+  }
+  assert.deepEqual(await usage(['--bridge', 'copy.xlsx']), { code: ENGINE_EXIT.error, error: 'error.bridgeUsage', text: '' })
+  assert.deepEqual(await usage(['--laborator', 'L.xlsx']), { code: ENGINE_EXIT.error, error: 'error.labUsage', text: '' }, 'без --migrate / --read')
+  assert.deepEqual(await usage(['--calitate', '--print']), { code: ENGINE_EXIT.error, error: 'error.betsyPrintUsage', text: '' })
+  assert.deepEqual(await usage(['--restore', '--calitate', 'Q.xlsx']), { code: ENGINE_EXIT.error, error: 'error.usage', text: '' })
+  assert.equal((await usage(['C.xlsx'])).error, 'error.usage')
 })

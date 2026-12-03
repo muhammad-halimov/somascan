@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resources } from '../src/locales'
 import { formatMessage, formatRu, message, MESSAGES } from '../src/shared/messages'
-import { emptySummary, ENGINE_EXIT, runOutcome } from '../src/shared/protocol'
+import { emptySummary, ENGINE_EXIT, isEmptySummary, runOutcome } from '../src/shared/protocol'
 import { LANGUAGES } from '../src/shared/settings'
 
 /** Все строки словаря: путь → текст. */
@@ -47,4 +47,10 @@ test('итог прогона по коду выхода и данным', () =>
   assert.equal(runOutcome(s, ENGINE_EXIT.deferred), 'deferred')
   assert.equal(runOutcome(null, ENGINE_EXIT.error), 'failed')
   assert.equal(runOutcome({ ...emptySummary('sync', false), closed: ['H1'] }, ENGINE_EXIT.ok), 'planned')
+  // пропуски без изменений — план пуст, но в журнале показать есть что
+  const skipped = { ...emptySummary('sync', false), skipped: [{ project: null, element: 'E1', reason: message('skip.noSheet') }] }
+  assert.equal(runOutcome(skipped, ENGINE_EXIT.ok), 'nothing')
+  assert.equal(isEmptySummary(skipped), false)
+  assert.equal(isEmptySummary(s), true)
+  assert.equal(isEmptySummary({ ...s, closed: ['H1'] }), false)
 })

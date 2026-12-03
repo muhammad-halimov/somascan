@@ -3,9 +3,10 @@
  * `DriveService` (есть ли в папке), листы — эта же проверка по скачанной копии.
  *
  * Проверка: есть ли файл и совпадает ли его строение с тем, что программа из него читает и куда пишет:
- *   цех          — листы: «Decont Lunar» в Consum, лист года в Probe, листы проектов в Sarjele;
- *   лаборатория  — шапка с «Rc decofr.», «Nr.bul.», «Data» (таблица разделена миграцией) и «Rc 28 zile»;
- *   качество     — пока только что файл есть и читается (полей у программы ещё нет).
+ *   цех          — листы: «Decont Lunar» (`CONSUM_SHEET`) в Consum, лист года в Probe, листы проектов в Sarjele;
+ *   лаборатория  — шапка с «Rc decofr.» и «Rc transf.», у каждой «Nr.bul.», «Data» (таблица разделена миграцией),
+ *                  и «Rc 28 zile»;
+ *   качество     — таблиц нет (`TABLELESS`): проверяется только директория, куда ложится фиша (`checkBetsyDir`).
  * Листы читаются из `xl/workbook.xml`, шапка — из первых строк листов (`./workbookHead`), без разбора всей книги:
  * быстро даже для большого файла на сетевом диске. Файлы читаются асинхронно (`./files`): медленный сетевой диск
  * не останавливает программу; не ответил за `CHECK_TIMEOUT_MS` — проверка сообщает об этом.
@@ -14,15 +15,15 @@
  * общую папку сама, если таблицы на ней недоступны (`SyncService.readyToRead`).
  *
  * Рапорты Betsy (`checkBetsy`): у директории — её последний рапорт, у рапорта, выбранного вручную, — он сам;
- * рапорт читается как для записи (`engine/betsy/BetsyReport`): элемент и строка 6 на месте. У контроля качества
- * директория — куда ложится фиша из Betsy (`checkBetsyDir`): есть ли и можно ли писать.
+ * рапорт читается как для записи (`engine/betsy/BetsyReport`): элемент и строка результата на месте. У контроля
+ * качества директория — куда ложится фиша из Betsy (`checkBetsyDir`): есть ли и можно ли писать.
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import JSZip from 'jszip'
 import { BetsyReport, isReportName } from '@/engine/betsy/BetsyReport'
 import { columnLetters } from '@/engine/Cells'
-import { findHeader, HEADER_ROWS } from '@/engine/laborator/LabHeader'
+import { findHeader, HEADER_ROWS, LAB_SOURCES, type LabSource } from '@/engine/laborator/LabHeader'
+import { CONSUM_SHEET } from '@/shared/books'
 import { message, MessageError, type Message } from '@/shared/messages'
 import type { CheckResult, ShareResult } from '@/shared/protocol'
 import { activeFiles, deskFile, DESKS, isOneOf, type FileKind } from '@/shared/settings'
@@ -31,7 +32,7 @@ import { openInEditor, resolveBetsyReport, withTimeout } from './files'
 import type { Journal } from './Journal'
 import type { SettingsStore } from './SettingsStore'
 import { SmbShare } from './SmbShare'
-import { workbookHead } from './workbookHead'
+import { visibleSheets, workbookHead } from './workbookHead'
 
 /** Сколько ждать проверки таблицы или рапорта, мс: дольше — сетевой диск не отвечает. */
 const CHECK_TIMEOUT_MS = 20_000
@@ -50,17 +51,6 @@ export class StorageService {
     this.settings = settings
     this.drive = drive
     this.smb = new SmbShare(settings, journal)
-  }
-
-  /** Видимые листы книги. */
-  static async visibleSheets(file: string | JSZip): Promise<string[]> {
-    const zip = typeof file === 'string' ? await JSZip.loadAsync(await fs.promises.readFile(file)) : file
-    const xml = await zip.file('xl/workbook.xml')!.async('string')
-    const hidden = (tag: string) => /state="(hidden|veryHidden)"/.test(tag)
-    return [...xml.matchAll(/<sheet\b[^>]*>/g)]
-      .map((m) => m[0])
-      .filter((t) => !hidden(t))
-      .map((t) => (t.match(/name="([^"]*)"/)?.[1] ?? '').replace(/&amp;/g, '&').replace(/&apos;/g, "'").replace(/&quot;/g, '"'))
   }
 
   /** Проверяет файл вида `kind` (по умолчанию — путь из настроек; у Google Drive — имя в папке). */
@@ -86,8 +76,8 @@ export class StorageService {
     if (!st) return { ok: false, msg: message('check.notFound') }
     try {
       const bytes = await fs.promises.readFile(file)
-      const sheets = await StorageService.visibleSheets(await JSZip.loadAsync(bytes))
-      if (kind === 'consum' && !sheets.includes('Decont Lunar')) return { ok: false, msg: message('check.noConsumSheet'), sheets }
+      const sheets = await visibleSheets(bytes)
+      if (kind === 'consum' && !sheets.includes(CONSUM_SHEET)) return { ok: false, msg: message('check.noConsumSheet', { sheet: CONSUM_SHEET }), sheets }
       if (kind === 'probe') {
         const year = new Date().getFullYear()
         if (!sheets.includes(String(year)) && !settings.sheet) return { ok: false, msg: message('check.noYearSheet', { year }), sheets }
@@ -109,14 +99,17 @@ export class StorageService {
   }
 
   /**
-   * Шапка таблицы лаборатории (как её ищет движок): разделена ли таблица и где «Rc decofr.», «Nr.bul.», «Data».
-   * @returns Строка шапки и колонки («H–J») или почему таблица не подходит.
+   * Шапка таблицы лаборатории (как её ищет движок): разделена ли таблица и где результаты для фиши — «Rc decofr.»
+   * и «Rc transf.» с их «Nr.bul.» и «Data».
+   * @returns Строка шапки и колонки («Rc decofr. H–J · Rc transf. L–N») или почему таблица не подходит.
    */
   static async labHeader(bytes: Uint8Array): Promise<{ row: number; columns: string } | { error: Message }> {
     try {
       const header = findHeader(await workbookHead(bytes, HEADER_ROWS))
       if (header.splits.length) return { error: message('check.labNotSplit') }
-      return { row: header.header, columns: `${columnLetters(header.decofr)}–${columnLetters(header.decofr + 2)}` }
+      const sources = (Object.keys(LAB_SOURCES) as LabSource[]).filter((k) => header[k])
+      const columns = sources.map((k) => `${LAB_SOURCES[k]} ${columnLetters(header[k])}–${columnLetters(header[k] + 2)}`).join(' · ')
+      return { row: header.header, columns }
     } catch (e) {
       if (e instanceof MessageError) return { error: e.msg }
       throw e

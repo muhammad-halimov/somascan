@@ -5,7 +5,8 @@
  *
  * Документ Betsy собран из рамок (`w:framePr`), как рапорт (`BetsyReport`): поля находятся по месту — значение
  * справа от подписи на той же высоте. Страницы делятся разрывами страниц или, без них, повтором первой рамки.
- * Элемент начинается со страницы с «Serie»; страницы без неё — продолжение элемента.
+ * Элемент начинается со страницы с «Serie»; страницы без неё — продолжение элемента. Тело документа делится здесь
+ * на абзацы и `w:sectPr` по порядку (`FisaBody`); чтение и запись `.docx` — `FrameDocument`.
  *
  * Перед правкой — сверка с выделенным в Betsy (`expect`): число элементов, изделие («COD ELEMENT») и серии.
  * Не совпало, разные изделия, строение не узнано — ошибка, файл не меняется. Уже обработанная фиша (один элемент
@@ -14,24 +15,27 @@
  * РИСК: тело документа — только абзацы (`w:p`) и `w:sectPr`: таблица или другой элемент в теле — строение
  * не узнаётся (ошибка, файл как есть).
  */
-import JSZip from 'jszip'
 import { message, MessageError, type Message } from '@/shared/messages'
-import { escapeXml, unescapeXml } from '../../xml'
+import { escapeXml, unescapeXml, xmlAttr } from '../../xml'
+import { docxBytes, readDocx } from '../FrameDocument'
+import { INTEGER, parseInteger } from './SelectionChecks'
 
 /** Абзацы и свойства раздела тела документа — вперемешку, по порядку. */
 const TOKEN = /<w:p\b[^>]*\/>|<w:p\b[^>]*>[\s\S]*?<\/w:p>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g
-/** Текст абзаца (`<w:t>`). */
+/** Текст абзаца (`<w:t>`): только текст — переносы строк и табуляции не в счёт (не как `FrameDocument.textOf`). */
 const TEXT = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g
 /** Рамка абзаца. */
-const FRAME = /<w:framePr\b([^>]*)\/>/
+const FRAME = /<w:framePr\b[^>]*\/>/
 
 /** Подписи полей: «Serie: 628» (значение — в той же рамке или справа), «DoP», «COD ELEMENT». */
 const SERIE = /^\s*seri[ea]\s*:?\s*(\d+)?\s*$/i
 const DOP = /^\s*dop\s*:?\s*(\d+)?\s*$/i
 const CODE = /^\s*cod\s+element\s*:?\s*(.*?)\s*$/i
 
-/** Значение поля — справа от подписи, не дальше по высоте, twips. */
-const ROW_TOLERANCE = 200
+/** Поле и его значение (и соседнее поле справа) — в одной строке с этой точностью по высоте, twips. */
+const FIELD_LINE_TOLERANCE = 200
+/** Значение поля — ближайшее справа: смещение по высоте весит во столько раз больше, чем вправо. */
+const LINE_WEIGHT = 5
 /** Ширина символа серии и запас рамки, twips; отступ от соседнего поля справа. */
 const CHAR_TWIPS = 150
 const FRAME_PAD = 100
@@ -104,15 +108,14 @@ export function seriesLabel(series: readonly number[]): SeriesLabel {
   return { text: kept.map(span).join(', ') + (extra.length ? ` [${extra.join(', ')}]` : ''), warnings }
 }
 
-/** Текст абзаца. */
+/** Текст абзаца: `<w:t>` подряд, без пробелов по краям. */
 const textOf = (token: string) => [...token.matchAll(TEXT)].map((m) => unescapeXml(m[1]!)).join('').trim()
 
-/** Рамка абзаца или `null`. */
+/** Рамка абзаца или `null` (нет атрибута — ноль). */
 function frameOf(token: string): Frame | null {
-  const m = FRAME.exec(token)
-  if (!m) return null
-  const attrs = Object.fromEntries([...m[1]!.matchAll(/w:(\w+)="([^"]*)"/g)].map((a) => [a[1]!, a[2]!]))
-  const num = (k: string) => Number.parseInt(attrs[k] ?? '0', 10)
+  const tag = FRAME.exec(token)?.[0]
+  if (!tag) return null
+  const num = (k: string) => Number.parseInt(xmlAttr(tag, `w:${k}`) ?? '0', 10)
   const frame = { x: num('x'), y: num('y'), w: num('w'), h: num('h') }
   return Object.values(frame).every(Number.isFinite) ? frame : null
 }
@@ -191,15 +194,15 @@ class FisaBody {
       if (i === lab || !f || !this.texts[i] || !value.test(this.texts[i]!)) continue
       const dy = Math.abs(f.y - fl.y)
       const dx = f.x - fl.x
-      const distance = dx + dy * 5
-      if (dy < ROW_TOLERANCE && dx > 0 && distance < bestDistance) [best, bestDistance] = [i, distance]
+      const distance = dx + dy * LINE_WEIGHT
+      if (dy < FIELD_LINE_TOLERANCE && dx > 0 && distance < bestDistance) [best, bestDistance] = [i, distance]
     }
     return { label: lab, at: best, text: best === null ? null : this.texts[best]! }
   }
 }
 
-/** Значение-число («628», «628:637») и любое непустое значение. */
-const NUMBER_VALUE = /^\d+(?::\d+)?$/
+/** Значение-число («628», «1,021» — тысячи через запятую, «628:637») и любое непустое значение. */
+const NUMBER_VALUE = new RegExp(`^(?:${INTEGER})(?::\\d+)?$`)
 const ANY_VALUE = /\S/
 
 /** Убирает текст абзаца (прогоны), рамка остаётся. */
@@ -208,11 +211,10 @@ const withoutRuns = (token: string) => token.replace(/<w:r\b[^>]*>[\s\S]*?<\/w:r
 /**
  * Обрабатывает фишу: один элемент, серия диапазоном, без DoP.
  * @param expect Что выделено в Betsy: не совпало — ошибка, файл не меняется.
- * @throws {MessageError} Строение не узнано, разные изделия, не совпало с выделением, серия не найдена.
+ * @throws {MessageError} Не `.docx` или строение не узнано, разные изделия, не совпало с выделением, серия не найдена.
  */
 export async function fixFisa(bytes: Uint8Array, expect: FisaExpect | null): Promise<FisaResult> {
-  const zip = await JSZip.loadAsync(bytes)
-  const xml = (await zip.file('word/document.xml')?.async('string')) ?? ''
+  const { zip, xml } = await readDocx(bytes, message('betsyPrint.docxStructure'))
   const open = /<w:body\b[^>]*>/.exec(xml)
   const close = xml.lastIndexOf('</w:body>')
   if (!open || close < 0) throw new MessageError(message('betsyPrint.docxStructure'))
@@ -232,17 +234,20 @@ export async function fixFisa(bytes: Uint8Array, expect: FisaExpect | null): Pro
       continue
     }
     elements.push([...page])
-    if (serie.text && /^\d+$/.test(serie.text)) series.push(Number(serie.text))
-    const dop = doc.field(page, DOP, NUMBER_VALUE).text
-    if (dop && /^\d+$/.test(dop)) dops.push(Number(dop))
+    const n = parseInteger(serie.text ?? '')
+    if (n !== null) series.push(n)
+    const dop = parseInteger(doc.field(page, DOP, NUMBER_VALUE).text ?? '')
+    if (dop !== null) dops.push(dop)
     codes.push(doc.field(page, CODE, ANY_VALUE).text)
   }
   const firstPage = pages[0] ?? []
   const items = [...new Set(codes.filter((c): c is string => !!c))].sort()
   const base = { pages: pages.length, elements: elements.length, series, dops, item: items[0] ?? null }
+  // серия на первой странице: по ней видно, обработана ли фиша, и её значение заменяется диапазоном
+  const firstSerie = doc.field(firstPage, SERIE, NUMBER_VALUE)
 
   // уже обработана: один элемент с серией «628:637»
-  const current = doc.field(firstPage, SERIE, NUMBER_VALUE).text
+  const current = firstSerie.text
   if (elements.length === 1 && current?.includes(':')) return { ...base, bytes: null, serie: current, warnings: [], dopRemoved: false }
 
   if (items.length > 1) throw new MessageError(message('betsyPrint.docxMixed', { items: items.join(', ') }))
@@ -262,23 +267,23 @@ export async function fixFisa(bytes: Uint8Array, expect: FisaExpect | null): Pro
   for (const i of dopCells) out.set(i, withoutRuns(out.get(i)!))
 
   // серия на первой странице: значение заменяется диапазоном, рамка расширяется (не заходя на соседа справа)
-  const serie = doc.field(firstPage, SERIE, NUMBER_VALUE)
-  if (serie.at === null || !serie.text) throw new MessageError(message('betsyPrint.docxNoSerie'))
-  const old = serie.text
+  const at = firstSerie.at
+  if (at === null || !current) throw new MessageError(message('betsyPrint.docxNoSerie'))
+  const old = current
   let replaced = false
-  const token = out.get(serie.at)!.replace(TEXT, (all, text: string) => {
+  const token = out.get(at)!.replace(TEXT, (all, text: string) => {
     if (replaced || !unescapeXml(text).includes(old)) return all
     replaced = true
     return all.replace(`>${text}<`, `>${escapeXml(unescapeXml(text).replace(old, label.text))}<`)
   })
   if (!replaced) throw new MessageError(message('betsyPrint.docxSerieNotReplaced', { serie: old }))
-  out.set(serie.at, widenSerie(doc, firstPage, serie.at, dopCells, token, label.text, old))
+  out.set(at, widenSerie(doc, firstPage, at, dopCells, token, label.text, old))
 
   const body = keep.map((i) => out.get(i)!).join('')
   if (!body.includes(escapeXml(label.text))) throw new MessageError(message('betsyPrint.docxSerieNotReplaced', { serie: old }))
   if ([...dopCells].some((i) => textOf(out.get(i)!))) throw new MessageError(message('betsyPrint.docxDopLeft'))
-  zip.file('word/document.xml', xml.slice(0, b0) + body + xml.slice(b1))
-  return { ...base, bytes: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), serie: label.text, warnings: label.warnings, dopRemoved: dopCells.size > 0 }
+  const fixed = await docxBytes(zip, xml.slice(0, b0) + body + xml.slice(b1))
+  return { ...base, bytes: fixed, serie: label.text, warnings: label.warnings, dopRemoved: dopCells.size > 0 }
 }
 
 /**
@@ -311,7 +316,7 @@ function widenSerie(doc: FisaBody, page: readonly number[], at: number, free: Re
   const right = page
     .filter((i) => i !== at && !free.has(i) && doc.text(i))
     .map((i) => doc.frame(i))
-    .filter((r): r is Frame => !!r && Math.abs(r.y - f.y) < ROW_TOLERANCE && r.x > f.x)
+    .filter((r): r is Frame => !!r && Math.abs(r.y - f.y) < FIELD_LINE_TOLERANCE && r.x > f.x)
     .map((r) => r.x)
   const limit = right.length ? Math.min(...right) - f.x - NEIGHBOUR_GAP : MAX_SERIE_WIDTH
   const want = Math.max(f.w, CHAR_TWIPS * text.length + FRAME_PAD)

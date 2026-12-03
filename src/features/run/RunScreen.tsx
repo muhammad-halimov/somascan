@@ -15,7 +15,7 @@ import { useLocale, useMessages } from '@/app/i18n'
 import { api, runStore, settingsStore, useSettings, useStore } from '@/app/state'
 import { triggerMessage } from '@/shared/messages'
 import { isCancellable } from '@/shared/protocol'
-import { WORKPLACES, type Workplace } from '@/shared/settings'
+import { isAtelier, WORKPLACES, type Workplace } from '@/shared/settings'
 import { Journal } from './Journal'
 import './run.css'
 
@@ -44,7 +44,7 @@ export function RunScreen() {
   const stopping = run.status === 'stopping'
   const left = useCountdown(on ? run.nextCheckAt : null)
   const tone = on ? 'success' : stopping ? 'info' : 'neutral'
-  const atelier = settings.workplace === 'atelier'
+  const atelier = isAtelier(settings.workplace)
   // идёт «Запись» (или печать из Betsy) — её кнопка становится отменой
   const writing = isCancellable(run.busy)
 

@@ -8,9 +8,14 @@
  * Без `--apply` — демонстрационно: проверки и выбор шаблона, «Print label» не нажимается.
  * Фиша — «Betsy report 01.12.2026-14.05.33 3f9a1c.docx» (`fisaFileName`: начало записи и случайный номер). Betsy
  * сохраняет её под простым именем («Betsy report 3f9a1c.docx», как run.py — «Betsy report.docx»), программа
- * переименовывает: в диалог Save As не попадают точки и дефисы времени. Копия до постобработки — `backup/Betsy`. Сторож шагов (как в run.py): шаг дольше своего срока (`STEP_LIMITS`) — ошибка «Betsy завис на шаге»,
- * связь с окнами закрывается; в «Подробно» — сколько длился каждый шаг. Перед работой Betsy выводится вперёд:
- * меню и доску не должно закрывать другое окно.
+ * переименовывает: в диалог Save As не попадают точки и дефисы времени. Копия до постобработки — `backup/Betsy`.
+ * Подписи (`FisaSignature`) — вместе с постобработкой: контролёра (подпись «Качества») — в строки «Inginer controlul
+ * calitatii», цеха (подпись «Цеха») — в строки «Sef atelier carcase armatura»; не выбрана — эти строки без подписи
+ * (предупреждение).
+ *
+ * Сторож шагов (как в run.py): шаг дольше своего срока (`BetsySpec.STEP_LIMITS`) — ошибка «Betsy завис на шаге», связь
+ * с окнами закрывается; в «Подробно» — сколько длился каждый шаг. Перед работой Betsy выводится вперёд: меню
+ * и доску не должно закрывать другое окно.
  * На время записи мышь оператора заблокирована (клики программы проходят), курсор в начале и в конце — в середине
  * экрана. Отмена («Запись» нажата ещё раз или Esc оператора) — между шагами и в паузах Betsy (`CancelledError`):
  * окна печати закрываются, а нажатое «Save» доводится до конца — фиша обрабатывается.
@@ -20,17 +25,19 @@
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { message, MessageError } from '@/shared/messages'
-import { ENGINE_EXIT, type SummaryBetsyPrint } from '@/shared/protocol'
+import { message, MessageError, type Message } from '@/shared/messages'
+import { ENGINE_EXIT, FISA_KIND_NAMES, SIGNERS, type FisaSigner, type SummaryBetsyPrint } from '@/shared/protocol'
 import { abortable, CancelledError, throwIfCancelled } from '../../Cancel'
 import { Backups } from '../../FileGuard'
 import type { RunReport } from '../../RunReport'
-import { SafeSave } from '../../SyncWriter'
-import type { BetsyDesk, DeskLog, PrintStep } from './BetsyDesk'
+import { SafeSave } from '../../SafeSave'
+import { DeskLostError, stepName, type BetsyDesk, type DeskLog, type PrintStep } from './BetsyDesk'
+import { FISA_TEMPLATES, STEP_LIMITS, WATCH_MS } from './BetsySpec'
 import { BetsyUi } from './BetsyUi'
+import { readSignature, type SignatureImage } from '../FrameDocument'
 import { fixFisa, seriesLabel, type SeriesWarning } from './FisaDocx'
-import { checkBoard, checkSelection, FISA_TEMPLATES, type SelectionCheck } from './SelectionChecks'
-import { WinDriverError } from './windows/WinDriver'
+import { FISA_SIGNERS, signedRows, signFisa, type SignedFisa } from './FisaSignature'
+import { checkBoard, checkSelection, type FisaKind, type SelectionCheck } from './SelectionChecks'
 
 /** Параметры печати. */
 export interface BetsyPrintOptions {
@@ -39,29 +46,12 @@ export interface BetsyPrintOptions {
   /** Печатать (иначе — проверки и шаблон, без «Print label»). */
   apply: boolean
   backupDays: number
+  /** Подписи (PNG в папке данных программы) или пусто: контролёра (рабочее место «Качество») и цеха («Цех»). */
+  signatures: Record<FisaSigner, string>
 }
 
-/** Сколько может длиться шаг печати, с (как сторож шагов run.py); запуск драйвера — с его сборкой в первый раз. */
-const STEP_LIMITS: Record<PrintStep, number> = {
-  driver: 150,
-  attach: 30,
-  selection: 30,
-  board: 60,
-  reinforcement: 90,
-  production: 90,
-  template: 60,
-  printLabel: 120,
-  previewFile: 40,
-  exportDocx: 60,
-  exportOptions: 60,
-  saveAs: 60,
-  confirmSave: 90,
-  openQuestion: 90,
-  checkFile: 40,
-  closePreview: 40,
-}
-/** Как часто сторож смотрит на шаг, мс. */
-const WATCH_MS = 500
+/** Кто подписал фишу (у кого подпись была выбрана), по порядку `SIGNERS`. */
+const signers = (signed: SignedFisa) => SIGNERS.filter((s) => signed.rows[s])
 
 /** Секунды с одним знаком: «12.3». */
 const secondsSince = (t: number) => ((Date.now() - t) / 1000).toFixed(1)
@@ -73,6 +63,24 @@ const SERIES_WARNINGS: Record<SeriesWarning, 'betsyPrint.seriesDuplicates' | 'be
   order: 'betsyPrint.seriesOrder',
 }
 
+/** Что выделено — в итог печати (фиша и подписи — после печати). */
+type PrintSelected = Omit<SummaryBetsyPrint, 'file' | 'failed' | 'passed' | 'signed'>
+
+/** Не пройдены проверки доски — отчёты Betsy не читались: ни изделия, ни серий, ни типа, ни шаблона. */
+const boardOnly = (pcs: number): PrintSelected => ({ element: '', serie: '', kind: null, pcs, template: '' })
+
+/**
+ * Печать только после пройденных проверок.
+ * @param failed Не пройденные проверки (`recordChecks`).
+ * @throws {MessageError} Не пройдена хоть одна: печати нет.
+ */
+function requirePassed(failed: readonly Message[]): void {
+  if (failed.length) throw new MessageError(message('betsyPrint.checksFailed', { n: failed.length }))
+}
+
+/** Начало имени фиши: и то, под которым её сохраняет Betsy, и итоговое (с датой). */
+const FISA_NAME = 'Betsy report'
+
 /**
  * Имя фиши: «Betsy report 01.12.2026-14.05.33 3f9a1c.docx» — местное время начала записи и случайный номер
  * (`id`): две записи в одну секунду не совпадут. Время — через точки: двоеточие в именах файлов Windows запрещено.
@@ -81,7 +89,7 @@ export function fisaFileName(at: Date, id: string): string {
   const two = (n: number) => String(n).padStart(2, '0')
   const date = `${two(at.getDate())}.${two(at.getMonth() + 1)}.${at.getFullYear()}`
   const time = `${two(at.getHours())}.${two(at.getMinutes())}.${two(at.getSeconds())}`
-  return `Betsy report ${date}-${time} ${id}.docx`
+  return `${FISA_NAME} ${date}-${time} ${id}.docx`
 }
 
 /** Случайный номер фиши: 6 шестнадцатеричных знаков. */
@@ -118,7 +126,7 @@ export class BetsyPrinter {
         first = false
         this.current = step
         this.stepStarted = Date.now()
-        report.say('tech.printStep', { step: message(`betsyPrint.step.${step}`) })
+        report.say('tech.printStep', { step: stepName(step) })
       },
       detail: (text) => report.line(`   ${text}`),
     }
@@ -156,7 +164,7 @@ export class BetsyPrinter {
     const hung = new Promise<never>((_, reject) => {
       watch = setInterval(() => {
         const limit = STEP_LIMITS[this.current]
-        if (Date.now() - this.stepStarted > limit * 1000) reject(new MessageError(message('betsyPrint.timeout', { step: message(`betsyPrint.step.${this.current}`), seconds: limit })))
+        if (Date.now() - this.stepStarted > limit * 1000) reject(new MessageError(message('betsyPrint.timeout', { step: stepName(this.current), seconds: limit })))
       }, WATCH_MS)
     })
     const work = (async () => {
@@ -177,7 +185,7 @@ export class BetsyPrinter {
     } catch (e) {
       // отменили, пока драйвер не отвечал: не ошибка связи
       if (signal.aborted) throw new CancelledError()
-      if (e instanceof WinDriverError) throw new MessageError(message('betsyPrint.driverLost', { step: message(`betsyPrint.step.${this.current}`), error: e.message }))
+      if (e instanceof DeskLostError) throw new MessageError(message('betsyPrint.driverLost', { step: stepName(this.current), error: e.message }))
       throw e
     } finally {
       clearInterval(watch)
@@ -197,18 +205,21 @@ export class BetsyPrinter {
   }
 
   /**
-   * Проверки — в журнал, что выделено — в итог.
-   * @returns Итог печати (фиша — после печати).
-   * @throws {MessageError} Не пройдена хоть одна: печати нет.
+   * Проверки — в журнал; их итог и что выделено — в итог печати (`summary.print`; фиша и подписи — после печати).
+   * @returns Не пройденные проверки.
    */
-  private checked(checks: readonly SelectionCheck[], selected: Omit<SummaryBetsyPrint, 'file' | 'failed' | 'passed'>): SummaryBetsyPrint {
+  private recordChecks(checks: readonly SelectionCheck[], selected: PrintSelected): Message[] {
     const { report } = this
     for (const check of checks) report.say('tech.printCheck', { mark: check.ok ? 'OK' : 'XX', check: check.msg }, check.ok ? 'info' : 'err')
     const failed = checks.filter((c) => !c.ok).map((c) => c.msg)
-    const print: SummaryBetsyPrint = { ...selected, file: null, failed, passed: checks.length - failed.length }
-    report.summary.print = print
-    if (failed.length) throw new MessageError(message('betsyPrint.checksFailed', { n: failed.length }))
-    return print
+    report.summary.print = { ...selected, file: null, failed, passed: checks.length - failed.length, signed: null }
+    return failed
+  }
+
+  /** Итог печати дополняется: фиша записана, подписи поставлены. */
+  private updatePrint(patch: Partial<Pick<SummaryBetsyPrint, 'file' | 'signed'>>): void {
+    const { summary } = this.report
+    if (summary.print) summary.print = { ...summary.print, ...patch }
   }
 
   /** Одна печать: проверки, шаблон, DOCX, постобработка. */
@@ -230,9 +241,9 @@ export class BetsyPrinter {
 
     // жёсткие проверки: доска — сразу (не зелёные, перекрытые — отчёты Betsy не открываются), затем оба отчёта
     this.step('board')
-    const board = await desk.board(true)
+    const board = await desk.boardForPrint(selection.pcs)
     const boardChecks = checkBoard(selection.pcs, board)
-    if (boardChecks.some((c) => !c.ok)) this.checked(boardChecks, { element: '', serie: '', kind: null, pcs: selection.pcs, template: '' })
+    if (boardChecks.some((c) => !c.ok)) requirePassed(this.recordChecks(boardChecks, boardOnly(selection.pcs)))
     this.step('reinforcement')
     const reinforcement = await desk.report('reinforcement')
     this.step('production')
@@ -240,8 +251,8 @@ export class BetsyPrinter {
     const verdict = checkSelection({ pcs: selection.pcs, board, reinforcement, production })
     const template = FISA_TEMPLATES[verdict.kind]
     const serie = verdict.series.length ? seriesLabel(verdict.series).text : ''
-    const print = this.checked(verdict.checks, { element: verdict.element, serie, kind: verdict.kind, pcs: selection.pcs, template })
-    report.say('tech.printKind', { kind: verdict.kind === 'prec' ? 'Prec' : 'Armat', element: verdict.element, serie, template }, 'ok')
+    requirePassed(this.recordChecks(verdict.checks, { element: verdict.element, serie, kind: verdict.kind, pcs: selection.pcs, template }))
+    report.say('tech.printKind', { kind: FISA_KIND_NAMES[verdict.kind], element: verdict.element, serie, template }, 'ok')
 
     this.step('template')
     await desk.setTemplate(template)
@@ -253,34 +264,89 @@ export class BetsyPrinter {
 
     fs.mkdirSync(options.dir, { recursive: true })
     const id = fisaId()
-    const printed = path.join(options.dir, `Betsy report ${id}.docx`)
+    const printed = path.join(options.dir, `${FISA_NAME} ${id}.docx`)
     if (!(await desk.printDocx(template, printed))) throw new MessageError(message('betsyPrint.fileNotCreated', { file: printed }))
     const file = path.join(options.dir, fisaFileName(this.startedAt, id))
     fs.renameSync(printed, file)
-    print.file = path.basename(file)
+    this.updatePrint({ file: path.basename(file) })
     summary.wrote = true
-    await this.finish(file, { pcs: selection.pcs, item: verdict.element, series: verdict.series })
+    await this.finish(file, verdict.kind, { pcs: selection.pcs, item: verdict.element, series: verdict.series })
     report.say('tech.printSaved', { file }, 'ok')
     return ENGINE_EXIT.ok
   }
 
   /**
-   * Постобработка фиши: сверка с выделенным, один элемент, серии диапазоном, без DoP; копия — до правки.
+   * Постобработка фиши: сверка с выделенным, один элемент, серии диапазоном, без DoP; подписи контролёра и цеха.
+   * Копия — до правки, запись — с проверкой (фиша узнаётся, подписи на месте).
    * @throws {MessageError} Не совпало с выделенным или строение не узнано — фиша остаётся как напечатана.
    */
-  private async finish(file: string, expect: { pcs: number; item: string; series: number[] }): Promise<void> {
+  private async finish(file: string, kind: FisaKind, expect: { pcs: number; item: string; series: number[] }): Promise<void> {
     const { report } = this
-    const fixed = await fixFisa(fs.readFileSync(file), expect)
+    const printed = new Uint8Array(fs.readFileSync(file))
+    const fixed = await fixFisa(printed, expect)
     report.say('tech.printDocx', { pages: fixed.pages, elements: fixed.elements, series: fixed.series.join(', ') || '—' })
     for (const w of fixed.warnings) report.warning(message(SERIES_WARNINGS[w], { series: fixed.series.join(', '), serie: fixed.serie }))
-    if (!fixed.bytes) {
-      report.say('tech.printDocxAlready', { serie: fixed.serie })
-      return
-    }
-    if (!fixed.dopRemoved) report.warning(message('betsyPrint.noDop'))
+    if (!fixed.bytes) report.say('tech.printDocxAlready', { serie: fixed.serie })
+    else if (!fixed.dopRemoved) report.warning(message('betsyPrint.noDop'))
+    const signed = await this.sign(fixed.bytes ?? printed)
+    const bytes = signed?.bytes ?? fixed.bytes
+    if (!bytes) return
     new Backups(this.options.backupDays).save([{ file, kind: 'betsy' }], this.stamp)
     report.summary.backup = this.stamp
-    await SafeSave.bytes(file, fixed.bytes, async (tmp) => fixFisa(fs.readFileSync(tmp), null))
-    report.say('tech.printDocxFixed', { serie: fixed.serie })
+    await SafeSave.bytes(file, bytes, async (tmp) => {
+      const saved = new Uint8Array(fs.readFileSync(tmp))
+      await fixFisa(saved, null)
+      if (!signed) return
+      const now = await signedRows(saved)
+      if (signers(signed).some((s) => now[s].join() !== signed.rows[s]!.join())) throw new MessageError(message('betsyPrint.signVerify'))
+    })
+    if (fixed.bytes) report.say('tech.printDocxFixed', { serie: fixed.serie })
+    if (!signed) return
+    this.updatePrint({ signed: signed.rows })
+    for (const signer of signers(signed)) {
+      const rows = signed.rows[signer]!
+      const expected = FISA_SIGNERS[signer].rows[kind]
+      const who = message(`betsyPrint.signer.${signer}`)
+      report.say('tech.printSigned', { who, rows: rows.join(', ') || '—' }, 'ok')
+      if (rows.join() !== expected.join()) report.warning(message('betsyPrint.signRows', { who, rows: rows.join(', ') || '—', expected: expected.join(', ') }))
+    }
   }
+
+  /**
+   * Подписи в фишу: контролёра и цеха — у кого выбрана. Не выбрана или файл не читается — его строки без подписи,
+   * колонки «Semnatura» нет — фиша без подписей (предупреждения).
+   * @returns Подписанная фиша или `null` — подписей нет.
+   */
+  private async sign(bytes: Uint8Array): Promise<SignedFisa | null> {
+    const images: Partial<Record<FisaSigner, SignatureImage>> = {}
+    for (const signer of SIGNERS) {
+      const image = this.signatureImage(signer)
+      if (image) images[signer] = image
+    }
+    if (!Object.keys(images).length) return null
+    try {
+      return await signFisa(bytes, images)
+    } catch (e) {
+      if (!(e instanceof MessageError)) throw e
+      this.report.warning(e.msg)
+      return null
+    }
+  }
+
+  /**
+   * Подпись из настроек: не выбрана или не PNG — `null` с предупреждением (где её выбрать: контролёра —
+   * в «Расширенных» качества, цеха — в «Расширенных» цеха).
+   */
+  private signatureImage(signer: FisaSigner): SignatureImage | null {
+    const file = this.options.signatures[signer]
+    const params = { who: message(`betsyPrint.signer.${signer}`), where: message(`betsyPrint.signerWhere.${signer}`) }
+    if (!file) {
+      this.report.warning(message('betsyPrint.noSignature', params))
+      return null
+    }
+    const image = readSignature(file)
+    if (!image) this.report.warning(message('betsyPrint.signatureMissing', params))
+    return image
+  }
+
 }

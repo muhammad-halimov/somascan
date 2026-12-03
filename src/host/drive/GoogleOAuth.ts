@@ -14,10 +14,20 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { APP_NAME } from '@/shared/protocol'
 import { isRecord } from '@/shared/settings'
 
 /** Область доступа: чтение и запись файлов на Drive пользователя (таблицы уже лежат в его папке). */
-export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive'
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive'
+
+/** Страница входа Google. */
+const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
+
+/** Сервер токенов Google: код → токены, refresh-токен → access-токен. */
+const TOKEN_URL = 'https://oauth2.googleapis.com/token'
+
+/** Отзыв доступа (выход). */
+const REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 
 /** Файл клиента OAuth в папке данных. */
 export const CLIENT_FILE = 'google-oauth.json'
@@ -25,8 +35,14 @@ export const CLIENT_FILE = 'google-oauth.json'
 /** Сколько ждать входа в браузере, мс. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
 
+/** Сколько ждать сервер токенов, мс: зависший сервер не держит цикл слежения. */
+const TOKEN_TIMEOUT_MS = 60_000
+
+/** Сколько живёт access-токен, если сервер не сказал, с. */
+const DEFAULT_EXPIRES_SEC = 3600
+
 /** Через сколько секунд страница после входа закрывается, а программа выходит на передний план. */
-export const RETURN_SECONDS = 5
+const RETURN_SECONDS = 5
 
 /** Клиент OAuth. */
 export interface OAuthClient {
@@ -104,19 +120,18 @@ export function authUrl(client: OAuthClient, redirectUri: string, challenge: str
     access_type: 'offline',
     prompt: 'consent',
   })
-  return `https://accounts.google.com/o/oauth2/v2/auth?${query}`
+  return `${AUTH_URL}?${query}`
 }
 
 /** Запрос к серверу токенов Google. */
 async function tokenRequest(params: Record<string, string>, fetcher: typeof fetch): Promise<OAuthTokens> {
   let response: Response
   try {
-    response = await fetcher('https://oauth2.googleapis.com/token', {
+    response = await fetcher(TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(params).toString(),
-      // зависший сервер токенов не держит цикл слежения
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
     })
   } catch (error) {
     throw new OAuthError('network', error instanceof Error ? error.message : String(error))
@@ -129,7 +144,7 @@ async function tokenRequest(params: Record<string, string>, fetcher: typeof fetc
   }
   return {
     accessToken: String(body.access_token ?? ''),
-    expiresAt: Date.now() + Number(body.expires_in ?? 3600) * 1000,
+    expiresAt: Date.now() + Number(body.expires_in ?? DEFAULT_EXPIRES_SEC) * 1000,
     ...(typeof body.refresh_token === 'string' ? { refreshToken: body.refresh_token } : {}),
   }
 }
@@ -141,14 +156,17 @@ export function refreshAccess(client: OAuthClient, refreshToken: string, fetcher
 
 /** Отзывает доступ (выход): после этого refresh-токен недействителен. Сбой сети не мешает выходу. */
 export async function revoke(token: string, fetcher: typeof fetch = fetch): Promise<void> {
-  await fetcher(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST' }).catch(() => undefined)
+  await fetcher(`${REVOKE_URL}?token=${encodeURIComponent(token)}`, { method: 'POST' }).catch(() => undefined)
 }
 
-/** Тексты страницы после входа — по-английски: браузер не знает языка программы. */
+/** Тексты страницы после входа — по-английски: страница в браузере, вне переводов программы. */
 const PAGE_TEXT = {
-  done: { title: 'Signed in to Google', note: 'Somasync has access to Google Drive.' },
-  failed: { title: 'Sign-in was not completed', note: 'Return to Somasync and try again.' },
+  done: { title: 'Signed in to Google', note: `${APP_NAME} has access to Google Drive.` },
+  failed: { title: 'Sign-in was not completed', note: `Return to ${APP_NAME} and try again.` },
 } as const
+
+/** Обратный отсчёт на странице после входа («… через N с…») и что сказать, если вкладку не дали закрыть. */
+const PAGE_COUNTDOWN = { before: `Returning to ${APP_NAME} in`, after: 's…', closeTab: 'You can close this tab now.' } as const
 
 /**
  * Страница, которую браузер показывает после входа: итог и обратный отсчёт; через `RETURN_SECONDS` с вкладка
@@ -156,7 +174,7 @@ const PAGE_TEXT = {
  */
 export function resultPage(ok: boolean): string {
   const { title, note } = PAGE_TEXT[ok ? 'done' : 'failed']
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Somasync</title>
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${APP_NAME}</title>
 <style>
 :root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#1f2328;--dim:#5b6470;--accent:${ok ? '#1e8e3e' : '#c5221f'}}
 @media (prefers-color-scheme:dark){:root{--bg:#141619;--card:#1e2126;--text:#e7e9ec;--dim:#a2a9b3;--accent:${ok ? '#5bb974' : '#f28b82'}}}
@@ -165,10 +183,10 @@ main{max-width:420px;margin:24px;padding:32px;text-align:center;background:var(-
 .mark{width:48px;height:48px;margin:0 auto 12px;display:grid;place-items:center;border-radius:50%;background:var(--accent);color:#fff;font-size:26px;line-height:1}
 h1{margin:0 0 6px;font-size:20px}p{margin:0;color:var(--dim)}#count{margin-top:16px;font-size:14px}
 </style>
-<main><div class="mark" aria-hidden="true">${ok ? '&#10003;' : '!'}</div><h1>${title}</h1><p>${note}</p><p id="count" role="status">Returning to Somasync in <b id="s">${RETURN_SECONDS}</b> s…</p></main>
+<main><div class="mark" aria-hidden="true">${ok ? '&#10003;' : '!'}</div><h1>${title}</h1><p>${note}</p><p id="count" role="status">${PAGE_COUNTDOWN.before} <b id="s">${RETURN_SECONDS}</b> ${PAGE_COUNTDOWN.after}</p></main>
 <script>
 let left=${RETURN_SECONDS};const s=document.getElementById('s'),count=document.getElementById('count');
-const tick=setInterval(()=>{left-=1;if(left>0){s.textContent=left;return}clearInterval(tick);window.close();setTimeout(()=>{count.textContent='You can close this tab now.'},300)},1000);
+const tick=setInterval(()=>{left-=1;if(left>0){s.textContent=left;return}clearInterval(tick);window.close();setTimeout(()=>{count.textContent=${JSON.stringify(PAGE_COUNTDOWN.closeTab)}},300)},1000);
 </script></html>`
 }
 

@@ -13,6 +13,10 @@
  *
  * Строгая проверка (`strictMismatch`, «Строгое строение таблицы» в настройках хранилища) требует
  * все колонки журнала (`JOURNAL_COLUMNS`) — по порядку и без чужих колонок с названием между ними.
+ *
+ * Перенесено из мобильного приложения Somascan (`features/uploads/xlsx/labTableLayout.ts`) — менять вместе с ним.
+ * Этими же правилами движок читает шапку Probe (`../books/ProbeBook`). `JOURNAL_COLUMN_TITLES` движку не нужен —
+ * оставлен, чтобы файл совпадал с приложением.
  */
 import { normalizeHeader } from './tableCell'
 

@@ -3,7 +3,8 @@
  * Связь — именованный канал (`\\.\pipe\somasync-betsy-…`): драйвер подключается к нему, когда загружен; stdin
  * драйверу не даётся (Windows PowerShell читал бы его сам), stdout / stderr — ход запуска и ошибки (в «Подробно»).
  * Каждый вызов — строка JSON с номером, ответ ищется по номеру; не ответил за срок — ошибка `WinDriverError`
- * (драйвер завис вместе с окном, которое он опрашивает: такой драйвер закрывают и запускают заново).
+ * (драйвер завис вместе с окном, которое он опрашивает: такой драйвер закрывают и запускают заново); для печати
+ * это ошибка связи с окнами (`DeskLostError`).
  *
  * Драйвер работает только в Windows: в macOS запуск — ошибка `betsyPrint.windowsOnly`.
  *
@@ -19,6 +20,7 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import { message, MessageError } from '@/shared/messages'
+import { DeskLostError } from '../BetsyDesk'
 import { DRIVER_SCRIPT } from './DriverScript'
 
 /** Прямоугольник на экране: слева, сверху, справа, снизу (физические пиксели). */
@@ -65,8 +67,6 @@ export interface UiQuery {
   /** Начало имени. */
   prefix?: string
   aid?: string
-  /** Только дочерние (иначе — все потомки). */
-  scope?: 'children' | 'descendants'
   /** Только первый найденный. */
   first?: boolean
   /** Только видимые (больше 2×2 пикселей). */
@@ -86,8 +86,8 @@ export interface CellSample {
   top: number
 }
 
-/** Ошибка драйвера (не ответил, упал, ответил ошибкой). */
-export class WinDriverError extends Error {
+/** Ошибка драйвера (не ответил, упал, ответил ошибкой): связь с окнами не сработала. */
+export class WinDriverError extends DeskLostError {
   constructor(text: string) {
     super(text)
     this.name = 'WinDriverError'
@@ -320,10 +320,6 @@ export class WinDriver {
     return this.call('click', { x: Math.round(x), y: Math.round(y) })
   }
 
-  cursor(): Promise<[number, number]> {
-    return this.call('cursor')
-  }
-
   /** Размер основного экрана. */
   screen(): Promise<[number, number]> {
     return this.call('screen')
@@ -346,11 +342,6 @@ export class WinDriver {
   /** Сообщение окну (WM_CLOSE, WM_COMMAND). */
   post(h: number, msg: number, w = 0, l = 0): Promise<boolean> {
     return this.call('post', { h, msg, w, l })
-  }
-
-  /** Окно верхнего уровня в точке. */
-  topAt(x: number, y: number): Promise<number> {
-    return this.call('topAt', { x: Math.round(x), y: Math.round(y) })
   }
 
   /** Основной цвет ячеек на снимке области (точки через `step`) и окно в середине каждой. */

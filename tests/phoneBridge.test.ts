@@ -63,7 +63,7 @@ function setup() {
   const state: RunState = { status: 'watching', busy: null, nextCheckAt: null, lastCheckAt: null, lastRunAt: null, pending: [], cancelling: false, bridge: { syncedAt: null, waiting: false, problem: null, bell: null, bellError: null } }
   const sync = {
     getSnapshot: () => state,
-    patch: (patch: Partial<RunState>) => Object.assign(state, patch),
+    setBridge: (patch: Partial<RunState['bridge']>) => (state.bridge = { ...state.bridge, ...patch }),
     bridge: async <T>(fn: (engine: (file: string, args: string[]) => Promise<{ code: number; summary: RunSummary | null }>) => Promise<T>) => fn(async (_file, args) => {
       const jsonOut = path.join(dir, 'run.json')
       const code = await new SyncEngine(parseEngineOptions(args, { JSON_OUT: jsonOut, GUARD_OPEN_FILES: '1' }), new MemorySink()).run()

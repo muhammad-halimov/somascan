@@ -14,7 +14,9 @@
 import fs from 'node:fs'
 import { message, MessageError, type Message } from '@/shared/messages'
 import { cleanText, intersects, matchProject, titleTokens } from '@/shared/names'
+import { LINK_NEW, LINK_SKIP } from '@/shared/protocol'
 import type { ConsumItem } from '../books/ConsumBook'
+import { elementIdNumber, formatElementId } from '../books/ElementId'
 import type { Block, SarjeleBook } from '../books/SarjeleBook'
 import type { Resolution } from './Planner'
 import type { ProjectCatalog } from './ProjectCatalog'
@@ -162,8 +164,8 @@ export class ElementLinker {
   /** Новый ID проекта: следующий номер после занятых. */
   private nextId(project: string): string {
     const pre = this.catalog.prefixOf(project)
-    const n = Math.max(0, ...[...this.usedIds].filter((x) => x.startsWith(pre + '-')).map((x) => Number(x.slice(pre.length + 1))))
-    const id = `${pre}-${String(n + 1).padStart(4, '0')}`
+    const n = Math.max(0, ...[...this.usedIds].map((x) => elementIdNumber(x, pre)).filter((x) => x !== null))
+    const id = formatElementId(pre, n + 1)
     this.usedIds.add(id)
     return id
   }
@@ -175,7 +177,7 @@ export class ElementLinker {
     const sheet = cp?.sheet
     if (!cp) return { kind: 'skip', why: message('skip.projectNotConfigured', { project: it.project ?? '' }) }
     if (!sheet) return { kind: 'skip', why: message('skip.noSheet') }
-    if (link === '@skip') return { kind: 'skip', why: message('skip.manual'), manual: true }
+    if (link === LINK_SKIP) return { kind: 'skip', why: message('skip.manual'), manual: true }
     const sheetExists = this.sarjele.sheets.includes(sheet)
     if (!sheetExists && !cp.create) return { kind: 'skip', why: message('skip.sheetNotFound', { sheet }) }
     if (it.badId) return { kind: 'skip', why: message('skip.badId', { id: it.badId }) }
@@ -201,7 +203,7 @@ export class ElementLinker {
     }
     const project = it.project!
     const linkTitle = link
-    if (linkTitle === '@new') return { kind: 'new', via: 'link', id: this.nextId(project), backfill: true, newSheet: !sheetExists }
+    if (linkTitle === LINK_NEW) return { kind: 'new', via: 'link', id: this.nextId(project), backfill: true, newSheet: !sheetExists }
     if (linkTitle?.startsWith('@')) return { kind: 'skip', why: message('skip.linkUnknown', { value: linkTitle }), manual: true }
     const cands = linkTitle ? this.sarjele.blocks.filter((b) => b.sheet === sheet && !b.id && norm(b.title) === norm(linkTitle)) : this.legacyBlocks(it)
     // ручная привязка к блоку, которого нет (опечатка, у блока уже есть ID): не создаём лишний блок

@@ -9,11 +9,10 @@
  * а в журнале — ошибка с причиной.
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { linkKey, LinksFile } from '@/engine/planning/ElementLinker'
 import { message, MessageError } from '@/shared/messages'
-import type { EngineScan, ScanData, ScanProject } from '@/shared/protocol'
+import { ENGINE_EXIT, ENGINE_FLAG, type EngineScan, type ScanData, type ScanProject } from '@/shared/protocol'
 import type { EngineRunner } from './EngineRunner'
 import type { Journal } from './Journal'
 import type { SettingsStore } from './SettingsStore'
@@ -51,11 +50,12 @@ export class LinksService {
   }
 
   /**
-   * Ставит или снимает (`null` / пусто) привязку «ПРОЕКТ|элемент». Остальные строки файла не трогаются;
-   * строки того же элемента в другом регистре заменяются. Испорченный файл не перезаписывается.
+   * Ставит или снимает (`null` / пусто) привязку элемента `name` проекта `project` — строку «ПРОЕКТ|элемент».
+   * Остальные строки файла не трогаются; строки того же элемента в другом регистре заменяются. Испорченный файл
+   * не перезаписывается.
    * @returns Все привязки.
    */
-  set(key: string, value: string | null): LinksMap {
+  set(project: string, name: string, value: string | null): LinksMap {
     let links: Record<string, unknown>
     try {
       links = LinksFile.raw(this.file)
@@ -64,13 +64,12 @@ export class LinksService {
       this.journal.event('err', e.msg)
       return {}
     }
-    const bar = key.indexOf('|')
-    const k = linkKey(key.slice(0, bar), key.slice(bar + 1))
+    const k = linkKey(project, name)
     for (const old of Object.keys(links)) {
       const b = old.indexOf('|')
       if (b > 0 && linkKey(old.slice(0, b), old.slice(b + 1)) === k) delete links[old]
     }
-    if (value) links[key] = value
+    if (value) links[`${project}|${name}`] = value
     fs.mkdirSync(path.dirname(this.file), { recursive: true })
     fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(links, null, 2) + '\n')
     fs.renameSync(`${this.file}.tmp`, this.file)
@@ -95,17 +94,11 @@ export class LinksService {
       const merged: ScanData = { ...empty }
       const seen = new Map<string, ScanProject>()
       for (const consum of this.settings.consumFiles()) {
-        const out = path.join(os.tmpdir(), `somasync-scan-${process.pid}-${Date.now()}-${merged.files.length}.json`)
-        const r = await this.runner.run(['--scan', consum, f.sarjele, f.probe], { JSON_OUT: out })
-        let j: EngineScan | null = null
-        try {
-          j = JSON.parse(fs.readFileSync(out, 'utf8')) as EngineScan
-          fs.unlinkSync(out)
-        } catch {
-          // движок упал до записи итога
-        }
+        // итога нет — движок упал до записи; ошибка чтения — в итоге (`error`)
+        const r = await this.runner.runJson<EngineScan>([ENGINE_FLAG.scan, consum, f.sarjele, f.probe])
+        const j = r.json
         if (j?.error) return { ...empty, error: j.error }
-        if (r.code !== 0 || !j) return { ...empty, error: message('scan.failed', { file: path.basename(consum), error: r.err.split('\n').filter(Boolean).slice(-2).join(' ') }) }
+        if (r.code !== ENGINE_EXIT.ok || !j) return { ...empty, error: message('scan.failed', { file: path.basename(consum), error: r.err.split('\n').filter(Boolean).slice(-2).join(' ') }) }
         merged.files.push(j.source)
         merged.elements.push(...j.elements)
         for (const p of j.projects) {

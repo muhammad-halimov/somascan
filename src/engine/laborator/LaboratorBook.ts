@@ -1,35 +1,36 @@
 /**
  * Таблица лаборатории (`Laborator.xlsx`, «Evidenta rezultatelor incercarilor efectuate pe cuburile de proba din
  * beton»): журнал испытаний кубиков бетона, строка на элемент. Лист — тот, где в первых строках есть шапка
- * с «Rc decofr.»; через несколько колонок — «Rc 28 zile» и справа от неё колонка бюллетеня.
+ * с «Rc decofr.»; правее — «Rci transf.» и «Rc transf.» (одинаковые, делится вторая), через несколько колонок —
+ * «Rc 28 zile» и справа от неё колонка бюллетеня.
  *
  * Прежний вид — прочность, номер бюллетеня и дата в одной ячейке:
  *
- *     Rc decofr.↵Nr.bul./↵Data | … | Rc 28 zile | Nr.bul./Data
- *     32.8↵1B/09.01.2026       |   | 63.2       | 1B/05.02.2026
+ *     Rc decofr.↵Nr.bul./↵Data | Rci transf.… | Rc transf.↵Nr.bul./↵Data | … | Rc 28 zile | Nr.bul./Data
+ *     32.8↵1B/09.01.2026       |              | 60.6↵3B/12.01.2026       |   | 63.2       | 1B/05.02.2026
  *
  * Разделённый (`split`) — бюллетень и дата в своих колонках:
  *
- *     Rc decofr. | Nr.bul. | Data       | … | Rc 28 zile | Nr.bul. | Data
- *     32.8       | 1B      | 09.01.2026 |   | 63.2       | 1B      | 05.02.2026
+ *     Rc decofr. | Nr.bul. | Data       | Rci transf.… | Rc transf. | Nr.bul. | Data       | … | Rc 28 zile | Nr.bul. | Data
+ *     32.8       | 1B      | 09.01.2026 |              | 60.6       | 3B      | 12.01.2026 |   | 63.2       | 1B      | 05.02.2026
+ *
+ * Таблица, разделённая прежде без «Rc transf.», делится ещё раз — только эта колонка.
  *
  * Прочность пишется числом (`0.0`), дата — датой Excel (`dd.mm.yyyy`, видна так же, как была). Колонки вставляются
  * со стилем соседней ячейки той же строки; объединения, ширины, фильтр и область печати сдвигаются вместе с ними.
- * Шапку и колонки находит `findHeader` (`LabHeader`) — так же, как проверка таблицы в «Хранилище».
+ * Шапку и колонки находит `findHeader` (`LabHeader`) — так же, как проверка таблицы в «Хранилище»; заголовки новых
+ * колонок — из той же таблицы шапки (`LAB_HEADERS`).
  *
  * РИСК: ячейка с опечаткой («37..5», «18.08.02026», «020.10.2026») не делится — остаётся как была, причина — в журнале.
  */
+import path from 'node:path'
 import ExcelJS from 'exceljs'
 import { message, MessageError } from '@/shared/messages'
-import { cellText, cellValue, columnLetters, columnNumber, copyStyle, decodeRange, setStyle } from '../Cells'
+import { cellText, cellValue, columnLetters, columnNumber, copyStyle, decodeRange, setStyle, valueText } from '../Cells'
+import { calendarDate } from '../dates'
 import { definedNameRanges, keepDefaultWidths, mergedRanges, replaceDefinedName } from '../lab/excelInternals'
-import { findHeader, HEADER_ROWS, type ElementColumns, type SheetHead, type SplitColumn } from './LabHeader'
-
-export type { SplitColumn } from './LabHeader'
-
-/** Заголовки колонок, которые появляются при разделении. */
-export const BULLETIN_HEADER = 'Nr.bul.'
-export const DATE_HEADER = 'Data'
+import type { RunReport } from '../RunReport'
+import { findHeader, HEADER_ROWS, LAB_HEADERS, LAB_SOURCES, resultColumns, type LabHeader, type LabSource, type ResultColumns, type SheetHead, type SplitColumn } from './LabHeader'
 
 /** Форматы разделённых ячеек: прочность и дата. */
 const VALUE_FORMAT = '0.0'
@@ -46,13 +47,6 @@ export interface ParsedResult {
   value: number | null
   bulletin: string | null
   date: Date | null
-}
-
-/** Дата «09.01.2026» / «09.01.26» (в UTC, как даты Excel) или `null`, если такого дня нет. */
-export function calendarDate(day: string, month: string, year: string): Date | null {
-  const y = year.length === 2 ? 2000 + Number(year) : Number(year)
-  const date = new Date(Date.UTC(y, Number(month) - 1, Number(day)))
-  return date.getUTCDate() === Number(day) && date.getUTCMonth() === Number(month) - 1 ? date : null
 }
 
 /**
@@ -88,25 +82,11 @@ export function parseResult(raw: string, withValue: boolean): ParsedResult | nul
   return { value, bulletin, date }
 }
 
-/** Дата текстом, как в таблице: «09.01.2026»; с разделителем «/» — как в рапорте Betsy: «09/01/2026». */
-export const dateLabel = (date: Date, separator = '.'): string =>
-  [String(date.getUTCDate()).padStart(2, '0'), String(date.getUTCMonth() + 1).padStart(2, '0'), date.getUTCFullYear()].join(separator)
-
 /** Сколько колонок вставляется справа от делимой. */
 const inserted = (split: SplitColumn) => (split.withValue ? 2 : 1)
 
-/** Где что в таблице. */
-export interface LabLayout {
-  sheet: ExcelJS.Worksheet
-  /** Строка шапки. */
-  header: number
-  /** Колонка «Rc decofr.» в таблице как она есть: в разделённой справа от неё — «Nr.bul.» и «Data». */
-  decofr: number
-  /** Колонки, которые ещё не разделены, по возрастанию; пусто — таблица уже разделена. */
-  splits: SplitColumn[]
-  /** Колонки элемента (название, символ, серия). */
-  element: ElementColumns
-}
+/** Где что в таблице: шапка и колонки (`LabHeader`), лист — сам лист книги. */
+export type LabLayout = Omit<LabHeader, 'sheet'> & { sheet: ExcelJS.Worksheet }
 
 /** Ячейка, которая делится. */
 export interface CellSplit {
@@ -172,8 +152,23 @@ export class LaboratorBook {
       }
       return { name: sheet.name, rows }
     })
-    const { sheet, header, decofr, splits, element } = findHeader(heads)
-    return { sheet: sheets[sheet]!, header, decofr, splits, element }
+    const header = findHeader(heads)
+    return { ...header, sheet: sheets[header.sheet]! }
+  }
+
+  /**
+   * Колонки результата `source` для чтения (последняя запись, запись в рапорт Betsy): колонка должна быть
+   * разделена — справа от прочности «Nr.bul.» и «Data». Где они — в журнал.
+   * @param source Колонка результата (`layout[source]` есть в шапке).
+   * @param file Таблица (имя — в ошибке).
+   * @throws {MessageError} `laborator.notSplit` — колонка ещё в прежнем виде (нужна миграция).
+   */
+  static splitResult(layout: LabLayout, source: LabSource, file: string, report: RunReport): ResultColumns & { value: number } {
+    const column = layout[source]
+    if (layout.splits.some((s) => s.column === column)) throw new MessageError(message('laborator.notSplit', { file: path.basename(file) }))
+    const columns = resultColumns(column)
+    report.say('tech.labHeader', { sheet: layout.sheet.name, row: layout.header, column: LAB_SOURCES[source], columns: `${columnLetters(columns.value)}–${columnLetters(columns.date)}` })
+    return columns
   }
 
   /**
@@ -191,7 +186,7 @@ export class LaboratorBook {
     for (let row = header + 1; row <= sheet.rowCount; row++) {
       for (const split of splits) {
         const value = cellValue(sheet.getCell(row, split.column))
-        const text = value instanceof Date ? dateLabel(value) : value === null ? '' : String(value).trim()
+        const text = valueText(value)
         if (!text) continue
         if (merged.some((m) => row >= m.r1 && row <= m.r2 && split.column >= m.c1 && split.column <= m.c2)) {
           kept.push({ row, split, text, why: 'merged' })
@@ -212,27 +207,22 @@ export class LaboratorBook {
     for (const split of [...layout.splits].reverse()) this.insertColumns(sheet, split.column, inserted(split))
     const head = sheet.getRow(header)
     for (const split of layout.splits) {
-      const at = finalColumn(layout, split.column)
-      if (split.withValue) {
-        head.getCell(at).value = split.title
-        head.getCell(at + 1).value = BULLETIN_HEADER
-        head.getCell(at + 2).value = DATE_HEADER
-      } else {
-        head.getCell(at).value = BULLETIN_HEADER
-        head.getCell(at + 1).value = DATE_HEADER
-      }
+      const columns = resultColumns(finalColumn(layout, split.column), split.withValue)
+      if (columns.value !== null) head.getCell(columns.value).value = split.title
+      head.getCell(columns.bulletin).value = LAB_HEADERS.bulletin.title
+      head.getCell(columns.date).value = LAB_HEADERS.date.title
     }
     for (const { row, split, parsed } of plan.cells) {
-      const at = finalColumn(layout, split.column)
-      const cells = split.withValue ? [sheet.getCell(row, at), sheet.getCell(row, at + 1), sheet.getCell(row, at + 2)] : [null, sheet.getCell(row, at), sheet.getCell(row, at + 1)]
-      const [valueCell, bulletinCell, dateCell] = cells
-      if (valueCell) {
+      const columns = resultColumns(finalColumn(layout, split.column), split.withValue)
+      if (columns.value !== null) {
+        const valueCell = sheet.getCell(row, columns.value)
         valueCell.value = parsed.value
         if (parsed.value !== null) setStyle(valueCell, { numFmt: VALUE_FORMAT })
       }
-      bulletinCell!.value = parsed.bulletin
-      dateCell!.value = parsed.date
-      if (parsed.date) setStyle(dateCell!, { numFmt: DATE_FORMAT })
+      sheet.getCell(row, columns.bulletin).value = parsed.bulletin
+      const dateCell = sheet.getCell(row, columns.date)
+      dateCell.value = parsed.date
+      if (parsed.date) setStyle(dateCell, { numFmt: DATE_FORMAT })
     }
     keepDefaultWidths(this.workbook)
   }

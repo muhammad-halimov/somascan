@@ -10,10 +10,16 @@
  * строка, время и сама бирка (поля и колонки, JSON). По нему мост находит в копии бирки, которых ещё нет в Probe.
  *
  * Все остальные листы, строки, стили, объединения, ширины и фильтры сохраняются; чужие ячейки не перезаписываются.
+ *
+ * Части, которые движку не нужны, оставлены, чтобы файл совпадал с приложением: `sheetNames`, `itemAt`,
+ * `readCells`, `PlannedRow.newSheet`. Отличия от приложения: ошибки — `MessageError` с кодами `lab.*`, глубокая
+ * копия — общая `cloneJson` из `../Cells`. Свой служебный лист (`JOURNAL_SHEET`, `somascan-journal`) не путать
+ * с листом закраски плавок `sync-journal` (`PAINT_JOURNAL_SHEET` в `../books/ProbeBook`).
  */
 import ExcelJS from 'exceljs'
 import type { Cell, Workbook, Worksheet } from 'exceljs'
 import { message, MessageError, type MessageCode } from '@/shared/messages'
+import { cloneJson } from '../Cells'
 import { findCell, keepDefaultWidths, mergedRanges, moveSheetFirst } from './excelInternals'
 import { arrivalDateText, labCell } from './labTableCells'
 import { dataColumnsOf, findLabLayout, strictMismatch, type FieldColumnHeader, type LabLayout } from './labTableLayout'
@@ -37,9 +43,6 @@ const DATE_TIME_FORMAT = 'yyyy-mm-dd hh:mm:ss'
 /** Сырой буфер ExcelJS (Node `Buffer`) как `Uint8Array`. */
 const toBytes = (buffer: ArrayBuffer | Uint8Array): Uint8Array =>
   buffer instanceof Uint8Array ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength) : new Uint8Array(buffer)
-
-/** Глубокая копия стиля ячейки (стиль ExcelJS — обычный JSON-объект). */
-const cloneStyle = <T>(style: T): T => JSON.parse(JSON.stringify(style ?? {})) as T
 
 /** Записывает значение в ячейку; даты получают формат показа. */
 function writeCell(cell: Cell, value: TableCell) {
@@ -379,7 +382,7 @@ export class LabelWorkbook {
     const from = source.sheet.getRow(source.row)
     for (const column of columns) {
       const style = from.findCell(column)?.style
-      if (style) target.getCell(column).style = cloneStyle(style)
+      if (style) target.getCell(column).style = cloneJson(style)
     }
     if (from.height) target.height = from.height
   }
@@ -403,8 +406,8 @@ export class LabelWorkbook {
     const { sheet: source, layout } = found
 
     const sheet = this.workbook.addWorksheet(String(year), {
-      properties: cloneStyle(source.properties),
-      pageSetup: cloneStyle(source.pageSetup),
+      properties: cloneJson(source.properties),
+      pageSetup: cloneJson(source.pageSetup),
       views: [{ state: 'normal' }],
     })
     // Новый год — первым, как в журнале (листы идут от нового года к старому).
@@ -416,7 +419,7 @@ export class LabelWorkbook {
       const to = sheet.getColumn(column)
       if (from.width !== undefined) to.width = from.width
       if (from.hidden) to.hidden = true
-      if (from.style && Object.keys(from.style).length > 0) to.style = cloneStyle(from.style)
+      if (from.style && Object.keys(from.style).length > 0) to.style = cloneJson(from.style)
     }
     for (let row = 1; row < layout.dataStart; row++) {
       const from = source.getRow(row)
@@ -426,10 +429,10 @@ export class LabelWorkbook {
         const cell = from.findCell(column)
         if (!cell) continue
         const copy = to.getCell(column)
-        copy.style = cloneStyle(cell.style)
+        copy.style = cloneJson(cell.style)
         // Подчинённые ячейки объединения не копируем значением — его даст объединение ниже.
         if (cell.isMerged && cell.master !== cell) continue
-        if (cell.value !== null && cell.value !== undefined) copy.value = cloneStyle(cell.value)
+        if (cell.value !== null && cell.value !== undefined) copy.value = cloneJson(cell.value)
       }
       to.commit()
     }

@@ -4,7 +4,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { Store } from '@/shared/Store'
-import type { Api, JournalEntry, RunState } from '@/shared/protocol'
+import { IDLE_RUN_STATE, MAX_JOURNAL_ENTRIES, type Api, type JournalEntry, type RunState } from '@/shared/protocol'
 import { DEFAULT_SETTINGS, mergeSettings, type AppSettings, type SettingsPatch } from '@/shared/settings'
 import { setLanguage } from './i18n'
 
@@ -49,7 +49,7 @@ class SettingsStore extends Store<AppSettings> {
 /** Состояние слежения и прогонов. */
 class RunStore extends Store<RunState> {
   constructor() {
-    super({ status: 'idle', busy: null, nextCheckAt: null, lastCheckAt: null, lastRunAt: null, pending: [], cancelling: false, bridge: { syncedAt: null, waiting: false, problem: null, bell: null, bellError: null } })
+    super(IDLE_RUN_STATE)
   }
 
   hydrate(run: RunState): void {
@@ -78,9 +78,6 @@ class AppInfoStore extends Store<AppInfo> {
   }
 }
 
-/** Сколько записей журнала держать в окне. */
-const MAX_ENTRIES = 400
-
 /** Журнал: записи приходят новыми и обновлёнными (прогон — при начале и при завершении). */
 class JournalStore extends Store<JournalEntry[]> {
   constructor() {
@@ -96,7 +93,7 @@ class JournalStore extends Store<JournalEntry[]> {
     this.setState((list) => {
       const i = list.findIndex((e) => e.id === entry.id)
       if (i >= 0) return list.map((e, k) => (k === i ? entry : e))
-      return [...list.slice(-(MAX_ENTRIES - 1)), entry]
+      return [...list.slice(-(MAX_JOURNAL_ENTRIES - 1)), entry]
     })
   }
 

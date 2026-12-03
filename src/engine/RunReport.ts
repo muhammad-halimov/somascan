@@ -7,8 +7,10 @@
  * в `JSON_OUT`: по нему окно строит понятную карточку прогона.
  */
 import { formatRu, message, type Message, type MessageCode, type MessageParam } from '@/shared/messages'
-import { emptySummary, TECH_MARK, type RunSummary, type TechLevel } from '@/shared/protocol'
-import { idActions, isRealLine, type PlanAction, type PlanMode, type PlanResult } from './planning/Planner'
+import { emptySummary, TECH_MARK, type RunSummary, type SummaryShortage, type TechLevel } from '@/shared/protocol'
+import { restoreArgs, type BackupFile } from './FileGuard'
+import { heatGroupKey } from './planning/HeatForm'
+import { idActions, isRealLine, type PlanAction, type PlanLine, type PlanMode, type PlanResult } from './planning/Planner'
 import type { Workspace } from './Workspace'
 
 /** Куда идёт технический текст. */
@@ -77,6 +79,58 @@ function idAction(a: PlanAction): RunSummary['ids'][number]['action'] {
   return 'backfill'
 }
 
+/** Старые плавки группы «Ø|форма», пропущенные правилом «с последней» (`HeatAllocator.skippedOld`). */
+interface OldHeats {
+  /** Ключ группы: «25|Bara» (`heatGroupKey`). */
+  key: string
+  dia: string
+  form: string
+  heats: string[]
+}
+
+/** Что показывает план — считается один раз для технического текста и итога. */
+interface PlanDigest {
+  /** Проекты Consum, которые не настроены. */
+  unmapped: string[]
+  /** Листы Sarjele, которые появятся. */
+  newSheets: string[]
+  /** Действия с ID. */
+  acts: PlanAction[]
+  /** Нехватка по группам «Ø|форма»: кг, элементы (без повторов), остатки — у первой нехватки группы. */
+  shortages: SummaryShortage[]
+  /** Пропущенные старые плавки групп, по которым есть строки плана (только у правила «с последней»). */
+  oldHeats: OldHeats[]
+}
+
+/** Сводка плана (см. `PlanDigest`). */
+function digest(ws: Workspace, result: PlanResult): PlanDigest {
+  const { items, catalog } = ws
+  const unmapped = [...new Set(items.filter((i) => i.project && !catalog.get(i.project)).map((i) => i.project!))]
+  const sheets = [...result.actions.filter((a) => a.res.kind === 'new' && a.res.newSheet).map((a) => catalog.sheetOf(a.it.project!)), ...catalog.missingSheets()]
+  const newSheets = [...new Set(sheets)].filter((x): x is string => !!x)
+  const groups = new Map<string, SummaryShortage>()
+  for (const x of result.shortages) {
+    const key = heatGroupKey(x.dia, x.form)
+    const e = groups.get(key) ?? { dia: x.dia, form: x.form, kg: 0, elements: [], free: x.free, closedLeft: x.closedLeft }
+    e.kg += x.kg
+    if (!e.elements.includes(x.element)) e.elements.push(x.element)
+    groups.set(key, e)
+  }
+  // группа плавки → первая строка плана этой группы
+  const planned = new Map<string, PlanLine>()
+  for (const p of result.plan) {
+    for (const l of p.lines) {
+      const key = heatGroupKey(l.dia, l.form)
+      if (!planned.has(key)) planned.set(key, l)
+    }
+  }
+  const oldHeats = result.allocator.rule !== 'latest' ? [] : [...result.skippedOld].flatMap(([key, heats]) => {
+    const line = planned.get(key)
+    return line ? [{ key, dia: String(line.dia), form: line.form, heats }] : []
+  })
+  return { unmapped, newSheets, acts: idActions(result.actions), shortages: [...groups.values()], oldHeats }
+}
+
 /** Отчёт одного прогона. */
 export class RunReport {
   readonly summary: RunSummary
@@ -120,6 +174,12 @@ export class RunReport {
     this.out.msg('err', m, 'err')
   }
 
+  /** Копии файлов сделаны под меткой прогона: метка — в итог, строка с командой отката — в журнал. */
+  backedUp(stamp: string, files: readonly BackupFile[]): void {
+    this.summary.backup = stamp
+    this.say('tech.backup', { stamp, files: restoreArgs(files) }, 'ok')
+  }
+
   /** Что прочитано: месяц Consum, сколько плавок, блоков и строк. */
   overview(ws: Workspace): void {
     const { probe, sarjele, items, consum } = ws
@@ -133,12 +193,12 @@ export class RunReport {
 
   /** План: технический текст и итог (блоки, ID, плавки, нехватка, пропуски). */
   plan(ws: Workspace, result: PlanResult): void {
-    this.printPlan(ws, result)
+    const d = digest(ws, result)
+    this.printPlan(result, d)
     const s = this.summary
-    const { items, catalog } = ws
-    s.unconfigured = [...new Set(items.filter((i) => i.project && !catalog.get(i.project)).map((i) => i.project!))]
-    s.sheets = [...new Set([...result.actions.filter((a) => a.res.kind === 'new' && a.res.newSheet).map((a) => catalog.sheetOf(a.it.project!)), ...catalog.missingSheets()])].filter((x): x is string => !!x)
-    s.ids = idActions(result.actions).map((a) => ({ id: a.res.id, project: a.it.project ?? '', element: a.it.name, action: idAction(a) }))
+    s.unconfigured = d.unmapped
+    s.sheets = d.newSheets
+    s.ids = d.acts.map((a) => ({ id: a.res.id, project: a.it.project ?? '', element: a.it.name, action: idAction(a) }))
     s.blocks = result.plan.map((p) => {
       const real = p.lines.filter(isRealLine)
       return {
@@ -153,38 +213,20 @@ export class RunReport {
     s.closed = [...result.toClose]
     s.reopened = [...result.toReopen]
     s.skipped = result.skippedItems.map((x) => ({ project: x.project, element: x.name, reason: x.why }))
-    const byDia = new Map<string, RunSummary['shortages'][number]>()
-    for (const x of result.shortages) {
-      const k = `${x.dia}|${x.form}`
-      const e = byDia.get(k) ?? { dia: x.dia, form: x.form, kg: 0, elements: [], free: x.free, closedLeft: x.closedLeft }
-      e.kg += x.kg
-      if (!e.elements.includes(x.element)) e.elements.push(x.element)
-      byDia.set(k, e)
-    }
-    s.shortages = [...byDia.values()]
-    if (result.allocator.rule === 'latest') {
-      for (const [k, heats] of result.skippedOld) {
-        if (!result.plan.some((p) => p.lines.some((l) => `${l.dia}|${l.form}` === k))) continue
-        const [dia = '', form = ''] = k.split('|')
-        s.oldHeats.push({ dia, form, heats })
-      }
-    }
+    s.shortages = d.shortages
+    s.oldHeats = d.oldHeats.map(({ dia, form, heats }) => ({ dia, form, heats }))
     for (const heat of result.reopened) s.warnings.push(message('warn.manualReopen', { heat }))
   }
 
   /** Технический текст плана. */
-  private printPlan(ws: Workspace, result: PlanResult): void {
-    const { items, catalog } = ws
-    const { plan, actions, skippedItems, toClose, toReopen, shortages, skippedOld, allocator } = result
-    const unmapped = [...new Set(items.filter((i) => i.project && !catalog.get(i.project)).map((i) => i.project))]
-    if (unmapped.length) this.say('tech.unmapped', { projects: quoted(unmapped.map(String)) }, 'warn')
-    const newSheets = [...new Set([...actions.filter((a) => a.res.kind === 'new' && a.res.newSheet).map((a) => catalog.sheetOf(a.it.project!)), ...catalog.missingSheets()])]
-    if (newSheets.length) this.say('tech.newSheets', { sheets: quoted(newSheets.map(String)) })
-    const acts = idActions(actions)
-    if (acts.length) {
+  private printPlan(result: PlanResult, d: PlanDigest): void {
+    const { plan, skippedItems, toClose, toReopen, skippedOld, allocator } = result
+    if (d.unmapped.length) this.say('tech.unmapped', { projects: quoted(d.unmapped) }, 'warn')
+    if (d.newSheets.length) this.say('tech.newSheets', { sheets: quoted(d.newSheets) })
+    if (d.acts.length) {
       this.line()
       this.say('tech.idsTitle')
-      for (const a of acts) this.say('tech.idLine', { id: (a.res.id || '').padEnd(8), project: a.it.project ?? '', element: a.it.name, action: describeAction(a) })
+      for (const a of d.acts) this.say('tech.idLine', { id: (a.res.id || '').padEnd(8), project: a.it.project ?? '', element: a.it.name, action: describeAction(a) })
     }
     if (skippedItems.length) {
       this.line()
@@ -210,25 +252,15 @@ export class RunReport {
     this.say('tech.rule', { rule: message(`tech.rules.${allocator.rule}`) })
     if (allocator.rule === 'latest' && skippedOld.size) {
       this.say('tech.oldHeatsTitle', undefined, 'warn')
-      for (const [k, v] of skippedOld) {
-        if (plan.some((p) => p.lines.some((l) => `${l.dia}|${l.form}` === k))) this.say('tech.oldHeatsLine', { key: k, heats: `${v.slice(0, 6).join(', ')}${v.length > 6 ? ' …' : ''}` })
-      }
+      for (const o of d.oldHeats) this.say('tech.oldHeatsLine', { key: o.key, heats: `${o.heats.slice(0, 6).join(', ')}${o.heats.length > 6 ? ' …' : ''}` })
     }
     this.say('tech.reopen', { heats: toReopen.size ? [...toReopen].join(', ') : '—' })
     this.say('tech.close', { heats: toClose.size ? [...toClose].join(', ') : '—' })
-    if (shortages.length) {
+    if (d.shortages.length) {
       this.line()
       this.say('tech.shortageTitle', undefined, 'err')
-      const byDia = new Map<string, { kg: number; els: string[]; free: number; closedLeft: number }>()
-      for (const x of shortages) {
-        const k = `Ø${x.dia} ${x.form}`
-        const e = byDia.get(k) ?? { kg: 0, els: [], free: x.free, closedLeft: x.closedLeft }
-        e.kg += x.kg
-        e.els.push(x.element)
-        byDia.set(k, e)
-      }
-      for (const [k, e] of byDia) {
-        this.say('tech.shortageLine', { key: k, kg: e.kg, elements: [...new Set(e.els)].join(', '), free: e.free, closed: e.closedLeft > 0 ? message('tech.shortageClosed', { kg: e.closedLeft }) : '' })
+      for (const e of d.shortages) {
+        this.say('tech.shortageLine', { key: `Ø${e.dia} ${e.form}`, kg: e.kg, elements: e.elements.join(', '), free: e.free, closed: e.closedLeft > 0 ? message('tech.shortageClosed', { kg: e.closedLeft }) : '' })
       }
       this.say('tech.shortageHint')
     }

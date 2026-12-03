@@ -3,28 +3,60 @@
  *
  *   - колонка ELEMENT — по шапке в строках 7–9 (вставленная оператором колонка сдвигает всё);
  *   - расход — колонки AK…AZ: код в строке 9, Ø в строке 7 (объединение тянется вправо), форма в строке 8;
+ *   - элементы — со строки 10 (`DATA_START_ROW`);
  *   - проекты — объединённые ячейки колонки A (все строки скрыты — пустой слот, не используется);
  *   - месяц — надпись «LUNA <МЕСЯЦ> <ГОД>» в строках 1–8: «Consum_nov» продолжает «Consum_okt» (см. `Ownership`);
- *   - колонка «ID sync» — по шапке в строках 1–9 (см. `IdColumn`).
+ *   - колонка «ID sync» — по шапке в строках 1–9 (см. `IdColumn`); пишет её `ConsumIdPatcher`.
+ *
+ * Номера строк и колонок — при ELEMENT в колонке C; вставленная левее колонка сдвигает колонки на `shift`.
  *
  * РИСК: форма — по тексту строки 8: «bob» → Bobina, всё остальное → Bara (опечатка в шапке незаметно меняет форму).
  * РИСК: у формул берётся результат, сохранённый в файле: файл без посчитанных значений даст пустой расход.
  */
 import fs from 'node:fs'
 import ExcelJS from 'exceljs'
+import { CONSUM_SHEET } from '@/shared/books'
 import { message, MessageError, type MessageParam } from '@/shared/messages'
 import { cellText, cellValue, columnLetters, decodeRange, solidFill, type MergeRange, type Scalar } from '../Cells'
-import { ELEMENT_ID } from './SarjeleBook'
+import { parseHeatForm, type HeatForm } from '../planning/HeatForm'
+import { ELEMENT_ID } from './ElementId'
 
-/** Лист Consum с расходом. */
-export const CONSUM_SHEET = 'Decont Lunar'
+/** Лист Consum с расходом (`shared/books`: его же проверяет главный процесс). */
+export { CONSUM_SHEET }
+
+/** Строки шапки таблицы: Ø (объединение тянется вправо), форма, код материала; ELEMENT ищется в строках `dia`…`code`. */
+export const HEADER_ROWS = { dia: 7, form: 8, code: 9 } as const
+
+/** Первая строка элементов (под шапкой). */
+export const DATA_START_ROW = 10
+
+/** Колонка ELEMENT, от которой отсчитаны остальные (C); правее неё — Buc. */
+const ELEMENT_COLUMN = 3
+
+/** Сколько колонок слева просматривается в поисках ELEMENT. */
+const ELEMENT_SCAN_COLUMNS = 12
+
+/** Колонки расхода AK…AZ (при ELEMENT в C). */
+const NEED_COLUMNS = { first: 37, last: 52 } as const
+
+/** Прежнее место колонки ID — DV, в конце таблицы (при ELEMENT в C). */
+export const OLD_ID_COLUMN = 126
+
+/** Сколько колонок просматривается в поисках шапки колонки ID. */
+const ID_SCAN_COLUMNS = 140
+
+/** Шапка колонки ID. */
+export const ID_HEADER_TITLE = 'ID sync'
+
+/** Объединение шапки колонки ID, если нет ни образца, ни своего объединения: строки 6–8. */
+export const ID_HEADER_ROWS = { top: 6, bottom: 8 } as const
 
 /** Колонка расхода: код материала, Ø, форма. */
 export interface NeedColumn {
   c: number
   code: string
   dia: number | null
-  form: 'Bobina' | 'Bara'
+  form: HeatForm
 }
 
 /** Расход элемента по одному коду. */
@@ -142,21 +174,24 @@ export class ConsumBook {
     const ws = wb.getWorksheet(CONSUM_SHEET)
     if (!ws) throw new MessageError(message('error.noConsumSheet', { sheet: CONSUM_SHEET }))
 
-    let nameCol = 3
+    let nameCol = ELEMENT_COLUMN
     let seen = false
-    for (let r = 7; r <= 9 && !seen; r++) for (let c = 1; c <= 12; c++) if (/^element$/i.test(cellText(ws.getCell(r, c)))) { nameCol = c; seen = true; break }
-    const shift = nameCol - 3
+    for (let r = HEADER_ROWS.dia; r <= HEADER_ROWS.code && !seen; r++) {
+      for (let c = 1; c <= ELEMENT_SCAN_COLUMNS; c++) if (/^element$/i.test(cellText(ws.getCell(r, c)))) { nameCol = c; seen = true; break }
+    }
+    const shift = nameCol - ELEMENT_COLUMN
     const idColumn = ConsumBook.detectIdColumn(ws, shift)
 
     const cols: NeedColumn[] = []
     let dia: number | null = null
-    for (let c = 37 + shift; c <= 52 + shift; c++) {
-      const d = cellText(ws.getCell(7, c))
+    for (let c = NEED_COLUMNS.first + shift; c <= NEED_COLUMNS.last + shift; c++) {
+      const d = cellText(ws.getCell(HEADER_ROWS.dia, c))
       if (d) dia = Number(d.replace(/\D/g, ''))
-      const code = cellValue(ws.getCell(9, c))
+      const code = cellValue(ws.getCell(HEADER_ROWS.code, c))
       if (!code) continue
-      const f = cellText(ws.getCell(8, c))
-      cols.push({ c, code: String(code), dia, form: /bob/i.test(f) ? 'Bobina' : 'Bara' })
+      // всё, что не «bob…», — пруток (см. РИСК в описании модуля)
+      const form = parseHeatForm(cellText(ws.getCell(HEADER_ROWS.form, c)), 'contains') ?? 'Bara'
+      cols.push({ c, code: String(code), dia, form })
     }
 
     const proj: Array<{ name: string; from: number; to: number; visible: boolean }> = []
@@ -175,7 +210,7 @@ export class ConsumBook {
 
     const items: ConsumItem[] = []
     const allRows: ConsumBook['allRows'] = []
-    for (let r = 10; r <= ws.rowCount; r++) {
+    for (let r = DATA_START_ROW; r <= ws.rowCount; r++) {
       const name = cellText(ws.getCell(r, nameCol))
       if (!name || /^(total|pierderi)/i.test(name)) continue
       const need: Need[] = []
@@ -217,12 +252,12 @@ export class ConsumBook {
 
   /** Находит колонку ID и её нужный вид. `shift` — на сколько сдвинуты колонки (оператор вставил свою). */
   private static detectIdColumn(ws: ExcelJS.Worksheet, shift: number): IdColumn {
-    const oldIdCol = 126 + shift // прежнее место ID — в конце таблицы
     let col = 0
     let found = false
-    for (let c = 1; c <= 140 && !found; c++) for (let r = 1; r <= 9; r++) if (/^id sync$/i.test(cellText(ws.getCell(r, c)))) { found = true; col = c; break }
-    for (let c = 1; c <= 140 && !found; c++) for (let r = 1; r <= 9; r++) if (/^id( sync)?$/i.test(cellText(ws.getCell(r, c)))) { found = true; col = c; break }
-    if (!found) col = oldIdCol
+    for (const title of [/^id sync$/i, /^id( sync)?$/i]) {
+      for (let c = 1; c <= ID_SCAN_COLUMNS && !found; c++) for (let r = 1; r < DATA_START_ROW; r++) if (title.test(cellText(ws.getCell(r, c)))) { found = true; col = c; break }
+    }
+    if (!found) col = OLD_ID_COLUMN + shift
 
     const merges: MergeRange[] = (ws.model.merges ?? []).map(decodeRange)
     const mergeAt = (r: number, c: number) => merges.find((x) => r >= x.r1 && r <= x.r2 && c >= x.c1 && c <= x.c2)
@@ -259,14 +294,14 @@ export class ConsumBook {
         while (bottom < 14 && headerCell(bottom + 1)) bottom++
       }
     } else {
-      top = own[0]?.r1 ?? 6
-      bottom = own[0]?.r2 ?? 8
+      top = own[0]?.r1 ?? ID_HEADER_ROWS.top
+      bottom = own[0]?.r2 ?? ID_HEADER_ROWS.bottom
     }
     if (bottom <= top) bottom = top + 1
 
     // строки таблицы — ниже шапки, где в B номер
     const fillRows: number[] = []
-    for (let r = Math.max(10, bottom + 1); r <= ws.rowCount; r++) if (typeof cellValue(ws.getCell(r, 2)) === 'number') fillRows.push(r)
+    for (let r = Math.max(DATA_START_ROW, bottom + 1); r <= ws.rowCount; r++) if (typeof cellValue(ws.getCell(r, 2)) === 'number') fillRows.push(r)
     const headerBottom = Math.max(bottom, (fillRows[0] ?? bottom + 1) - 1)
     const below: number[] = []
     for (let r = bottom + 1; r <= headerBottom; r++) below.push(r)

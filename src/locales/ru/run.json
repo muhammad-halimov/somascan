@@ -68,7 +68,6 @@
     "ids": "ID элементов",
     "id": {
       "linked": "привязан к старому блоку",
-      "created": "новый блок",
       "renamed": "заголовок блока обновлён",
       "adopted": "перешёл к этому Consum",
       "backfill": "ID записывается в Consum",
@@ -88,6 +87,7 @@
     "skipped": "Требуют внимания: {{n}}",
     "unconfigured": "Проекты Consum не настроены (вкладка «Связи»)",
     "oldHeats": "Старые незакрытые плавки — проверьте, не пора ли закрасить",
+    "oldHeatsItem": "Ø{{dia}} {{form}}: {{heats}}",
     "warnings": "Внимание",
     "notes": "Заметки",
     "problems": "Проверка после записи нашла расхождения",
@@ -109,7 +109,7 @@
     "labSignature": "Подпись лаборанта: {{file}}",
     "labNoSignature": "Подпись лаборанта: не выбрана",
     "nothingLabRead": "В таблице нет заполненных Rc decofr., Nr.bul. и Data.",
-    "betsy": "Рапорт Betsy · строка 6",
+    "betsy": "Рапорт Betsy · строка {{row}}",
     "betsyElement": "Элемент {{code}} · серия {{serie}} · TURNAT LA {{cast}}",
     "betsyLab": "Таблица лаборатории: строка {{row}}, Nr.bul. {{bulletin}}",
     "betsyOthers": "подходили ещё строк: {{n}}",
@@ -119,6 +119,8 @@
     "printBoard": "Выделено на доске: {{pcs}} шт. — отчёты Betsy не открывались",
     "printTemplate": "Шаблон: {{template}}",
     "printFile": "Фиша: {{file}}",
+    "printSigned": "Подпись контролёра: строки {{rows}}",
+    "printSigned_atelier": "Подпись цеха: строки {{rows}}",
     "printPassed": "Проверки пройдены: {{n}}",
     "printFailed": "Не пройдены проверки: {{n}}",
     "nothingPrint": "Ничего не напечатано."

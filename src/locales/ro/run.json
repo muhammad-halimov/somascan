@@ -68,7 +68,6 @@
     "ids": "ID-urile elementelor",
     "id": {
       "linked": "legat de un bloc existent",
-      "created": "bloc nou",
       "renamed": "titlul blocului actualizat",
       "adopted": "trecut la acest Consum",
       "backfill": "ID-ul se scrie în Consum",
@@ -88,6 +87,7 @@
     "skipped": "Necesită atenție: {{n}}",
     "unconfigured": "Proiectele din Consum nu sunt configurate (fila „Legături”)",
     "oldHeats": "Șarje vechi neînchise — verificați dacă trebuie marcate cu galben",
+    "oldHeatsItem": "Ø{{dia}} {{form}}: {{heats}}",
     "warnings": "Atenție",
     "notes": "Note",
     "problems": "Verificarea după scriere a găsit diferențe",
@@ -109,7 +109,7 @@
     "labSignature": "Semnătura laborantului: {{file}}",
     "labNoSignature": "Semnătura laborantului: nealeasă",
     "nothingLabRead": "Tabelul nu are Rc decofr., Nr.bul. și Data completate.",
-    "betsy": "Raport Betsy · rândul 6",
+    "betsy": "Raport Betsy · rândul {{row}}",
     "betsyElement": "Elementul {{code}} · seria {{serie}} · TURNAT LA {{cast}}",
     "betsyLab": "Tabelul laboratorului: rândul {{row}}, Nr.bul. {{bulletin}}",
     "betsyOthers": "s-au mai potrivit rânduri: {{n}}",
@@ -119,6 +119,8 @@
     "printBoard": "Selectate pe tablă: {{pcs}} — rapoartele Betsy nu au fost deschise",
     "printTemplate": "Șablon: {{template}}",
     "printFile": "Fișă: {{file}}",
+    "printSigned": "Semnătura controlorului: rândurile {{rows}}",
+    "printSigned_atelier": "Semnătura atelierului: rândurile {{rows}}",
     "printPassed": "Verificări trecute: {{n}}",
     "printFailed": "Verificări nereușite: {{n}}",
     "nothingPrint": "Nu s-a tipărit nimic."

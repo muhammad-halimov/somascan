@@ -18,11 +18,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { message, MessageError } from '@/shared/messages'
 import { ENGINE_EXIT, type SummaryBridged } from '@/shared/protocol'
-import { Backups, EditorLock, FileBusyError, FileLock } from './FileGuard'
-import { HEAT_KEY, type LabelValue } from './lab/labelValues'
+import { valueText } from './Cells'
+import { Backups, DEFER_CODES, deferral, guardedWrite, type BackupFile, type StopCodes } from './FileGuard'
+import { HEAT_KEY } from './lab/labelValues'
 import { LabError, LabelWorkbook, type JournalRecord } from './lab/LabelWorkbook'
 import type { RunReport } from './RunReport'
-import { SafeSave } from './SyncWriter'
+import { SafeSave } from './SafeSave'
 
 /** Параметры переноса. */
 export interface BridgeOptions {
@@ -35,8 +36,8 @@ export interface BridgeOptions {
   backupDays: number
 }
 
-/** Текст значения поля бирки (пусто — `''`). */
-const text = (value: LabelValue | undefined) => (value === null || value === undefined ? '' : String(value).trim())
+/** Почему перенос откладывается: Probe открыт, занят другим прогоном или сохранён, пока читался. */
+const STOP_CODES: StopCodes = { ...DEFER_CODES, changed: 'bridge.probeChanged' }
 
 /**
  * Лист для записи: лист года записи передаётся пустым — такой лист создаётся, если его в Probe ещё нет
@@ -75,7 +76,7 @@ export class ProbeBridge {
     report.say('tech.bridgeRead', { records: records.size, fresh: fresh.length })
 
     for (const record of fresh) {
-      const heat = text(record.entry?.label[HEAT_KEY])
+      const heat = valueText(record.entry?.label[HEAT_KEY])
       const element = heat || record.record
       if (!record.entry) {
         summary.skipped.push({ project: null, element, reason: message('bridge.noEntry', { record: record.record }) })
@@ -83,7 +84,7 @@ export class ProbeBridge {
       }
       try {
         const row = book.append(record.entry, record.writtenAt || Date.now(), { sheet: sheetFor(record), uniqueHeat: true })
-        const bridged: SummaryBridged = { record: record.record, heat, producer: text(record.entry.label.producer), sheet: row.sheet, row: row.row, item: row.item }
+        const bridged: SummaryBridged = { record: record.record, heat, producer: valueText(record.entry.label.producer), sheet: row.sheet, row: row.row, item: row.item }
         summary.bridged.push(bridged)
         report.say('tech.bridgeLine', { heat: element, sheet: row.sheet, row: row.row }, 'plan')
       } catch (error) {
@@ -102,46 +103,24 @@ export class ProbeBridge {
       return ENGINE_EXIT.ok
     }
 
-    // Probe открыт в редакторе: сохранение из редактора затёрло бы перенесённое — бирки ждут в копии.
-    const editor = this.options.guardOpenFiles ? EditorLock.find(probe) : null
-    if (editor) {
-      const reason = message('warn.deferredOpen', { file: path.basename(probe) })
-      summary.deferred.push({ file: path.basename(probe), reason, lockFile: editor.lockFile })
-      report.warning(reason, false)
-      return ENGINE_EXIT.deferred
-    }
-    const lock = new FileLock(probe)
-    try {
-      lock.acquire()
-    } catch (error) {
-      if (!(error instanceof FileBusyError)) throw error
-      summary.deferred.push({ file: path.basename(probe), reason: error.msg, lockFile: null })
-      report.warning(message('warn.deferredBusy', { reason: error.msg }), false)
-      return ENGINE_EXIT.deferred
-    }
-    try {
-      for (const n of lock.notes) report.note(n)
-      // Probe сохранили, пока он читался, — перенос повторится по новой версии.
-      const now = fs.statSync(probe)
-      if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) {
-        const reason = message('bridge.probeChanged', { file: path.basename(probe) })
-        summary.deferred.push({ file: path.basename(probe), reason, lockFile: null })
-        report.warning(reason, false)
-        return ENGINE_EXIT.deferred
-      }
+    // Probe открыт в редакторе (сохранение из редактора затёрло бы перенесённое), его пишет другой прогон или его
+    // сохранили, пока он читался, — бирки ждут в копии, перенос повторится по новой версии
+    const backed: BackupFile[] = [{ file: probe, kind: 'probe' }]
+    const result = await guardedWrite([{ file: probe, before }], { guardOpenFiles: this.options.guardOpenFiles, note: (n) => report.note(n) }, async () => {
       const bytes = await book.toBytes()
       this.verify(await LabelWorkbook.open(bytes, path.basename(probe)), original, summary.bridged)
-      new Backups(this.options.backupDays).save([{ file: probe, kind: 'probe' }], this.stamp)
-      summary.backup = this.stamp
-      report.say('tech.backup', { stamp: this.stamp, files: `"${probe}"` }, 'ok')
+      new Backups(this.options.backupDays).save(backed, this.stamp)
+      report.backedUp(this.stamp, backed)
       await SafeSave.bytes(probe, bytes)
       summary.wrote = true
       summary.verified = true
       report.say('tech.bridgeSaved', { n: summary.bridged.length }, 'ok')
-      return ENGINE_EXIT.ok
-    } finally {
-      lock.release()
-    }
+    })
+    if (result.done) return ENGINE_EXIT.ok
+    const { entry, warning } = deferral(result.stop, STOP_CODES)
+    summary.deferred.push(entry)
+    report.warning(warning, false)
+    return ENGINE_EXIT.deferred
   }
 
   /**

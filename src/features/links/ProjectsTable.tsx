@@ -9,12 +9,12 @@
 import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AddIcon, ChevronDownIcon, FactoryIcon, TableIcon, TrashIcon } from '@/components/icons/Icons'
-import { Button, LockButton as Lock } from '@/components/ui/Button'
+import { Button, LockButton } from '@/components/ui/Button'
 import { SelectInput, TextInput } from '@/components/ui/Inputs'
 import { Field, FormSection, Notice, StatusBadge } from '@/components/ui/Layout'
 import { List, ListItem, Switch } from '@/components/ui/List'
 import { settingsStore } from '@/app/state'
-import { autoIdPrefix, safeSheetName } from '@/shared/names'
+import { autoIdPrefix, cleanIdPrefix, safeSheetName } from '@/shared/names'
 import type { ScanData, ScanProject } from '@/shared/protocol'
 import { createProject, type ProjectSettings } from '@/shared/settings'
 
@@ -117,9 +117,9 @@ function sheetChoice(scan: ScanData | null, current: string, t: ReturnType<typeo
 }
 
 /** Кнопка замка листа проекта. */
-function LockButton({ locked, onToggle, name }: { locked: boolean; onToggle: () => void; name: string }) {
+function SheetLock({ locked, onToggle, name }: { locked: boolean; onToggle: () => void; name: string }) {
   const { t } = useTranslation('links')
-  return <Lock locked={locked} onToggle={onToggle} label={locked ? t('projects.unlock', { name }) : t('projects.lockIt', { name })} />
+  return <LockButton locked={locked} onToggle={onToggle} label={locked ? t('projects.unlock', { name }) : t('projects.lockIt', { name })} />
 }
 
 /** Настроенный проект. */
@@ -163,7 +163,7 @@ function ProjectRow({ p, index, projects, seen, scan }: { p: ProjectSettings; in
           {p.enabled && p.sheet && !known && <div className="project-sub">{p.create ? t('projects.willCreate') : t('projects.sheetMissing')}</div>}
         </td>
         <td>
-          <LockButton locked={p.locked} name={p.name} onToggle={() => set({ locked: !p.locked })} />
+          <SheetLock locked={p.locked} name={p.name} onToggle={() => set({ locked: !p.locked })} />
         </td>
       </tr>
       {open && (
@@ -225,7 +225,7 @@ function ProjectDetails({ p, set, known, remove }: { p: ProjectSettings; set: (p
       </div>
       <div className="project-foot">
         <Field label={t('projects.prefix')}>
-          <TextInput className="prefix-input" placeholder={autoIdPrefix(p.name)} value={p.prefix} onChange={(v) => set({ prefix: v.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) })} />
+          <TextInput className="prefix-input" placeholder={autoIdPrefix(p.name)} value={p.prefix} onChange={(v) => set({ prefix: cleanIdPrefix(v) })} />
         </Field>
         <span className="project-hint">{t('projects.ids', { prefix: p.prefix || autoIdPrefix(p.name) })}</span>
         <span className="project-actions">
@@ -273,7 +273,7 @@ function RawRow({ raw, scan, projects, add }: { raw: ScanProject; scan: ScanData
         {adopted && !adopted.sheetExists && <div className="project-sub">{t('projects.willCreate')}</div>}
       </td>
       <td>
-        <LockButton locked={locked} name={raw.raw} onToggle={() => setLocked(!locked)} />
+        <SheetLock locked={locked} name={raw.raw} onToggle={() => setLocked(!locked)} />
       </td>
     </tr>
   )

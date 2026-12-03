@@ -68,7 +68,6 @@
     "ids": "ID-и элементҳо",
     "id": {
       "linked": "ба блоки мавҷуда пайваст шуд",
-      "created": "блоки нав",
       "renamed": "сарлавҳаи блок нав шуд",
       "adopted": "ба ин Consum гузашт",
       "backfill": "ID ба Consum сабт мешавад",
@@ -88,6 +87,7 @@
     "skipped": "Диққат лозим: {{n}}",
     "unconfigured": "Лоиҳаҳои Consum танзим нашудаанд (бахши «Пайвандҳо»)",
     "oldHeats": "Гудохтҳои кӯҳнаи кушода — санҷед, шояд вақти зард кардан расидааст",
+    "oldHeatsItem": "Ø{{dia}} {{form}}: {{heats}}",
     "warnings": "Диққат",
     "notes": "Қайдҳо",
     "problems": "Санҷиш пас аз сабт фарқҳо ёфт",
@@ -109,7 +109,7 @@
     "labSignature": "Имзои лаборант: {{file}}",
     "labNoSignature": "Имзои лаборант: интихоб нашудааст",
     "nothingLabRead": "Дар ҷадвал Rc decofr., Nr.bul. ва Data-и пуркардашуда нест.",
-    "betsy": "Гузориши Betsy · сатри 6",
+    "betsy": "Гузориши Betsy · сатри {{row}}",
     "betsyElement": "Элементи {{code}} · серияи {{serie}} · TURNAT LA {{cast}}",
     "betsyLab": "Ҷадвали лаборатория: сатри {{row}}, Nr.bul. {{bulletin}}",
     "betsyOthers": "боз сатрҳо мувофиқ буданд: {{n}}",
@@ -119,6 +119,8 @@
     "printBoard": "Дар тахта интихоб шуд: {{pcs}} адад — гузоришҳои Betsy кушода нашуданд",
     "printTemplate": "Қолиб: {{template}}",
     "printFile": "Фиша: {{file}}",
+    "printSigned": "Имзои назоратчӣ: сатрҳои {{rows}}",
+    "printSigned_atelier": "Имзои сех: сатрҳои {{rows}}",
     "printPassed": "Санҷишҳо гузаштанд: {{n}}",
     "printFailed": "Санҷишҳои нагузашта: {{n}}",
     "nothingPrint": "Чизе чоп нашуд."

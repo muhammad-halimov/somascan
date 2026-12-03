@@ -11,15 +11,16 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CalendarIcon, ClockIcon, FactoryIcon, FileIcon, FlagGB, FlagRO, FlagRU, FlagTJ, ImageIcon, InfoIcon, LinkIcon, ListIcon, MonitorIcon, MoonIcon, PlayIcon, RefreshIcon, ResetIcon, SignatureIcon, SunIcon, TableIcon, TrashIcon, WrenchIcon } from '@/components/icons/Icons'
-import { Button, LockButton } from '@/components/ui/Button'
+import { Button } from '@/components/ui/Button'
 import { FormSection, Notice, StatusBadge } from '@/components/ui/Layout'
-import { List, ListItem, Switch } from '@/components/ui/List'
+import { List, ListItem, LockedSwitchItem, Switch } from '@/components/ui/List'
 import { Tabs } from '@/components/ui/Tabs'
 import { useLocale, useMessages } from '@/app/i18n'
 import { api, appInfoStore, runStore, settingsStore, useSettings, useStore } from '@/app/state'
+import { isBeforeRestore, stampTime } from '@/shared/backups'
 import type { Message } from '@/shared/messages'
 import type { ActionName, SignatureImage } from '@/shared/protocol'
-import { hasTables, LANGUAGES, type AppSettings, type Language, type Workplace } from '@/shared/settings'
+import { hasTables, isAtelier, LANGUAGES, type AppSettings, type Language, type Workplace } from '@/shared/settings'
 import './settings.css'
 
 /** Интервалы проверки и паузы после изменения, с (до 10 с). */
@@ -36,14 +37,11 @@ const LANGUAGE_OPTIONS: Record<Language, { name: string; flag: ComponentType }> 
   ru: { name: 'Русский', flag: FlagRU },
 }
 
-/** Метка бэкапа → время: «2026-10-19T14-02-11-123Z» → дата. */
-const stampTime = (stamp: string): number => Date.parse(stamp.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d+)Z$/, 'T$1:$2:$3.$4Z'))
-
 /** Вкладка «Расширенные». */
 export function SettingsScreen({ goHome }: { goHome: () => void }) {
   const settings = useSettings()
   const run = useStore(runStore)
-  const atelier = settings.workplace === 'atelier'
+  const atelier = isAtelier(settings.workplace)
   return (
     <>
       <TimerSection settings={settings} />
@@ -176,10 +174,9 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
   const { dateTime } = useLocale()
   const [backups, setBackups] = useState<string[] | null>(null)
   const [guardLocked, setGuardLocked] = useState(true)
-  const toggleGuard = () => settingsStore.update({ guardOpenFiles: !settings.guardOpenFiles })
   const context = settings.workplace
-  const atelier = context === 'atelier'
-  // у контроля качества таблиц нет: ни защиты открытых таблиц, ни отката
+  const atelier = isAtelier(context)
+  // у контроля качества таблиц нет: ни миграции, ни защиты открытых таблиц, ни отката
   const tables = hasTables(context)
 
   const act = async (name: ActionName) => {
@@ -196,7 +193,7 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
     void api.action(name)
   }
   const restore = async (stamp: string) => {
-    const when = stamp.startsWith('before-restore') ? stamp : dateTime(stampTime(stamp))
+    const when = isBeforeRestore(stamp) ? stamp : dateTime(stampTime(stamp))
     const ok = await api.confirm({ title: t('actions.confirmRestoreTitle'), message: t('actions.confirmRestore', { stamp: when, context }), ok: t('actions.confirmRestoreOk'), cancel: t('actions.cancel') })
     if (!ok) return
     goHome()
@@ -208,7 +205,7 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
       <List label={t('actions.title')}>
         <ListItem leading={<PlayIcon />} primary={t('actions.plan', { context })} secondary={t('actions.planHint', { context })} onClick={() => void act('plan')} disabled={busy} />
         {atelier && <ListItem leading={<PlayIcon />} primary={t('actions.write')} secondary={t('actions.writeHint')} onClick={() => void act('write')} disabled={busy} />}
-        {context !== 'calitate' && (
+        {tables && (
           <>
             <ListItem leading={<TableIcon />} primary={t('actions.migratePlan')} secondary={t('actions.migratePlanHint', { context })} onClick={() => void act('migrate-plan')} disabled={busy} />
             <ListItem leading={<TableIcon />} primary={t('actions.migrateWrite')} secondary={t('actions.migrateWriteHint', { context })} onClick={() => void act('migrate-write')} disabled={busy} />
@@ -216,23 +213,16 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
         )}
         {/* переключатель за замком (замок закрывается снова при уходе с вкладки); без таблиц писать не во что */}
         {tables && (
-          <ListItem
-            itemRole="checkbox"
+          <LockedSwitchItem
             leading={<FileIcon />}
             primary={t('actions.guard')}
             secondary={t('actions.guardHint', { context })}
-            selected={settings.guardOpenFiles}
-            disabled={guardLocked}
-            aside={
-              <>
-                <LockButton locked={guardLocked} label={guardLocked ? t('actions.guardUnlock') : t('actions.guardLock')} onToggle={() => setGuardLocked(!guardLocked)} />
-                {/* переключатель справа от замка — отдельной кнопкой (строку тоже можно нажать) */}
-                <button type="button" className="switch-btn" tabIndex={-1} aria-hidden="true" disabled={guardLocked} onClick={toggleGuard}>
-                  <Switch on={settings.guardOpenFiles} />
-                </button>
-              </>
-            }
-            onClick={toggleGuard}
+            on={settings.guardOpenFiles}
+            onToggle={() => settingsStore.update({ guardOpenFiles: !settings.guardOpenFiles })}
+            locked={guardLocked}
+            onLockToggle={() => setGuardLocked(!guardLocked)}
+            unlockLabel={t('actions.guardUnlock')}
+            lockLabel={t('actions.guardLock')}
           />
         )}
         {atelier && (
@@ -257,7 +247,7 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
         ) : (
           <List label={t('actions.backups')} className="backup-list">
             {backups.map((b) => (
-              <ListItem key={b} leading={<ClockIcon />} primary={b.startsWith('before-restore') ? t('actions.beforeRestore') : dateTime(stampTime(b))} secondary={b} onClick={() => void restore(b)} />
+              <ListItem key={b} leading={<ClockIcon />} primary={isBeforeRestore(b) ? t('actions.beforeRestore') : dateTime(stampTime(b))} secondary={b} onClick={() => void restore(b)} />
             ))}
           </List>
         ))}

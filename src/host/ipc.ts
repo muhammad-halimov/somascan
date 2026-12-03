@@ -1,5 +1,7 @@
 /**
  * Обработчики вызовов окна (`window.api`, см. `preload.ts`). Каналы — `IPC` из `shared/protocol`.
+ * Здесь — окна выбора файлов и передача вызовов службам; что выполняется у рабочего места, решают службы
+ * (`SyncService.action`, `HostServices.writeBetsy`).
  */
 import path from 'node:path'
 import { app, dialog, ipcMain, nativeTheme, shell, type OpenDialogOptions } from 'electron'
@@ -80,29 +82,11 @@ export function registerIpc(h: HostServices): void {
   ipcMain.handle(IPC.writeBetsy, () => h.writeBetsy())
   ipcMain.handle(IPC.cancelWrite, () => sync.cancelWrite())
 
-  ipcMain.handle(IPC.action, (_e, name: ActionName) => {
-    const { workplace } = settings.getSnapshot()
-    const migrate = name === 'migrate-plan' || name === 'migrate-write'
-    if (workplace === 'laborator' && migrate) return sync.migrateLaborator(name === 'migrate-write')
-    // лаборатория таблицу только читает: разовый прогон — чтение последней записи
-    if (workplace === 'laborator' && name === 'plan') return sync.readLaborator('plan')
-    // контроль качества: демонстрационная печать из Betsy — проверки и шаблон без «Print label»
-    if (workplace === 'calitate' && name === 'plan') return h.besideBetsy(() => sync.printBetsy(false))
-    // у контроля качества прогонов пока нет — таблицы цеха не трогаем
-    if (workplace !== 'atelier') {
-      const error = message('event.noRun')
-      journal.event('warn', error)
-      return { ok: false, error }
-    }
-    if (name === 'plan') return sync.syncOnce({ apply: false, trigger: 'plan' })
-    if (name === 'write') return sync.syncOnce({ apply: true, trigger: 'write' })
-    if (name === 'migrate-plan') return sync.syncOnce({ apply: false, migrate: true, trigger: 'migratePlan' })
-    return sync.syncOnce({ apply: true, migrate: true, trigger: 'migrateWrite' })
-  })
+  ipcMain.handle(IPC.action, (_e, name: ActionName) => sync.action(name))
 
   ipcMain.handle(IPC.backups, () => sync.backups())
   ipcMain.handle(IPC.scan, () => links.scan())
-  ipcMain.handle(IPC.setLink, (_e, key: string, value: string | null) => links.set(key, value))
+  ipcMain.handle(IPC.setLink, (_e, project: string, name: string, value: string | null) => links.set(project, name, value))
   ipcMain.handle(IPC.createSheets, () => sync.createSheets())
 
   ipcMain.handle(IPC.restore, async (_e, stamp: string) => {

@@ -4,6 +4,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseEngineOptions } from '../src/engine/EngineOptions'
+import { ENGINE_ENV, ENGINE_FLAG } from '../src/shared/protocol'
+import { DEFAULT_SETTINGS } from '../src/shared/settings'
 
 test('синхронизация: файлы, флаги, окружение', () => {
   const o = parseEngineOptions(['--apply', 'C.xlsx', 'S.xlsx', 'P.xlsx'], { RULE: 'oldest', GUARD_OPEN_FILES: '0' }, new Date(2026, 0, 5))
@@ -41,7 +43,8 @@ test('таблица лаборатории: миграция и откат с -
   const m = parseEngineOptions(['--laborator', '--migrate', '--apply', 'L.xlsx'], {})
   assert.equal(m.command, 'lab-migrate')
   assert.equal(m.apply, true)
-  assert.equal(m.migrateOnly, true)
+  assert.equal(m.migrateTable, true)
+  assert.equal(m.migrateOnly, false, '«--migrate» у лаборатории — миграция таблицы, не привязка ID')
   assert.deepEqual(m.desk, { kind: 'laborator', file: 'L.xlsx' })
   const r = parseEngineOptions(['--restore', '2026-11-15T10-00-00-000Z', '--calitate', 'Q.xlsx'], {})
   assert.equal(r.command, 'restore')
@@ -57,4 +60,34 @@ test('чтение таблицы лаборатории: --laborator --read, п
   assert.deepEqual(o.desk, { kind: 'laborator', file: 'L.xlsx' })
   assert.equal(o.signature, '/data/signatures/laborator-1.png')
   assert.equal(parseEngineOptions(['--laborator', '--read', 'L.xlsx'], {}).signature, '')
+})
+
+test('цех: --migrate — только привязка ID; флаги и переменные — из таблиц протокола', () => {
+  const o = parseEngineOptions([ENGINE_FLAG.migrate, 'C', 'S', 'P'], { [ENGINE_ENV.links]: '/l.json', [ENGINE_ENV.jsonOut]: '/o.json' })
+  assert.equal(o.command, 'sync')
+  assert.equal(o.migrateOnly, true)
+  assert.equal(o.migrateTable, false)
+  assert.equal(o.linksFile, '/l.json')
+  assert.equal(o.jsonOut, '/o.json')
+  assert.deepEqual([o.betsyReport, o.betsyDir], ['', ''])
+})
+
+test('BACKUP_DAYS и RULE: не число или неизвестное правило — как в настройках по умолчанию', () => {
+  assert.equal(parseEngineOptions(['C', 'S', 'P'], { BACKUP_DAYS: '14' }).backupDays, 14)
+  for (const raw of [undefined, '', 'abc', '0', '-3']) assert.equal(parseEngineOptions(['C', 'S', 'P'], { BACKUP_DAYS: raw }).backupDays, DEFAULT_SETTINGS.backupDays, String(raw))
+  assert.equal(parseEngineOptions(['C', 'S', 'P'], { RULE: 'oldest' }).rule, 'oldest')
+  assert.equal(parseEngineOptions(['C', 'S', 'P'], { RULE: 'newest' }).rule, DEFAULT_SETTINGS.rule)
+})
+
+test('рапорт Betsy: запись — файл рапорта, печать — директория рапортов (свои поля)', () => {
+  const w = parseEngineOptions(['--laborator', '--betsy', '/t/L.xlsx', '/r/report.docx'], {})
+  assert.deepEqual([w.command, w.betsyReport, w.betsyDir], ['betsy-write', '/r/report.docx', ''])
+  const p = parseEngineOptions(['--calitate', '--print', '/r'], {})
+  assert.deepEqual([p.command, p.betsyReport, p.betsyDir], ['betsy-print', '', '/r'])
+})
+
+test('откат: метка состояния перед откатом тоже узнаётся', () => {
+  const o = parseEngineOptions(['--restore', 'before-restore-2026-10-19T10-00-00-000Z', 'S.xlsx', 'P.xlsx'], {})
+  assert.equal(o.restore?.stamp, 'before-restore-2026-10-19T10-00-00-000Z')
+  assert.equal(o.sarjele, 'S.xlsx')
 })

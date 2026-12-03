@@ -6,8 +6,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { Backups, EditorLock, FileBusyError, FileLock, LOCK_STALE_MS, type BackupFile } from '../src/engine/FileGuard'
-import { formatRu } from '../src/shared/messages'
+import { Backups, DEFER_CODES, deferral, EditorLock, FAIL_CODES, FileBusyError, FileLock, guardedWrite, LOCK_STALE_MS, restoreArgs, stopMessage, type BackupFile } from '../src/engine/FileGuard'
+import { SafeSave } from '../src/engine/SafeSave'
+import { backupStamp, BEFORE_RESTORE, isBackupStamp, stampTime } from '../src/shared/backups'
+import { formatRu, message, type Message } from '../src/shared/messages'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'somasync-io-'))
 
@@ -115,4 +117,68 @@ test('старые бэкапы удаляются', () => {
   new Backups(30).save([s], '2026-01-01T00-00-00-000Z')
   new Backups(30).save([s], '2026-10-19T00-00-00-000Z', Date.now() + 31 * 864e5)
   assert.deepEqual(Backups.stamps(s), [], 'копии «старше» 30 дней удалены вместе со свежей (её время — сейчас)')
+})
+
+test('метки бэкапов: время прогона и состояние перед откатом; файлы копий — аргументами команды отката', () => {
+  const at = Date.UTC(2026, 9, 19, 14, 2, 11, 123)
+  const stamp = backupStamp(new Date(at))
+  assert.equal(stamp, '2026-10-19T14-02-11-123Z')
+  assert.equal(Backups.stamp(new Date(at)), stamp)
+  assert.equal(stampTime(stamp), at)
+  assert.ok(isBackupStamp(stamp) && isBackupStamp(`${BEFORE_RESTORE}-${stamp}`))
+  assert.ok(!isBackupStamp('Sarjele.xlsx'))
+  assert.deepEqual(Backups.stampsOf([`${stamp}_S.xlsx`, 'чужой.txt', `${BEFORE_RESTORE}-${stamp}_S.xlsx`]), [`${BEFORE_RESTORE}-${stamp}`, stamp])
+  assert.equal(restoreArgs([{ file: '/a/S.xlsx', kind: 'sarjele' }, { file: '/a/P.xlsx', kind: 'probe' }]), '"/a/S.xlsx" "/a/P.xlsx"')
+  assert.equal(restoreArgs([{ file: '/a/L.xlsx', kind: 'laborator' }, { file: '/a/R.docx', kind: 'betsy' }]), '--laborator "/a/L.xlsx" --betsy "/a/R.docx"')
+})
+
+test('SafeSave: проверка не прошла — временный файл удалён, оригинал цел', async () => {
+  const file = path.join(tmp(), 'R.docx')
+  fs.writeFileSync(file, 'old')
+  await assert.rejects(SafeSave.bytes(file, new Uint8Array([1, 2, 3]), async () => Promise.reject(new Error('не рапорт'))), /не рапорт/)
+  assert.equal(fs.readFileSync(file, 'utf8'), 'old')
+  assert.ok(!fs.existsSync(`${file}.tmp`))
+  // проверка по умолчанию: открывается как книга Excel
+  await assert.rejects(SafeSave.bytes(file, Buffer.from('не книга')))
+  assert.ok(!fs.existsSync(`${file}.tmp`))
+  await SafeSave.bytes(file, Buffer.from('new'), async () => undefined)
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new')
+})
+
+test('защищённая запись: файл открыт, занят или изменился — запись не выполняется; иначе — под блокировкой', async () => {
+  const dir = tmp()
+  const file = path.join(dir, 'S.xlsx')
+  fs.writeFileSync(file, 'v1')
+  const notes: Message[] = []
+  const options = { guardOpenFiles: true, note: (m: Message) => void notes.push(m) }
+  let writes = 0
+  const write = async () => {
+    writes++
+    assert.ok(fs.existsSync(`${file}.lock`), 'пишется под блокировкой')
+    return 'готово'
+  }
+  const editor = path.join(dir, '~$S.xlsx')
+  fs.writeFileSync(editor, '')
+  const open = await guardedWrite([{ file, before: fs.statSync(file) }], options, write)
+  assert.ok(!open.done && open.stop.kind === 'open')
+  assert.deepEqual(stopMessage(open.stop, FAIL_CODES), message('error.fileOpen', { file: 'S.xlsx' }))
+  assert.deepEqual(deferral(open.stop, DEFER_CODES).entry, { file: 'S.xlsx', reason: message('warn.deferredOpen', { file: 'S.xlsx' }), lockFile: editor })
+  assert.equal((await guardedWrite([{ file }], { ...options, guardOpenFiles: false }, write)).done, true, 'без защиты открытых файлов — пишется')
+  fs.rmSync(editor)
+  const held = new FileLock(file)
+  held.acquire()
+  const busy = await guardedWrite([{ file }], options, write)
+  held.release()
+  assert.ok(!busy.done && busy.stop.kind === 'busy')
+  const deferred = deferral(busy.stop, DEFER_CODES)
+  assert.equal(deferred.entry.reason.code, 'lock.busyHere', 'в итоге — сама блокировка')
+  assert.equal(deferred.warning.code, 'warn.deferredBusy')
+  const before = fs.statSync(file)
+  fs.writeFileSync(file, 'v2 — сохранили во время прогона')
+  const changed = await guardedWrite([{ file, before }], options, write)
+  assert.ok(!changed.done && changed.stop.kind === 'changed')
+  assert.ok(!fs.existsSync(`${file}.lock`), 'блокировка снята')
+  assert.deepEqual(await guardedWrite([{ file, before: fs.statSync(file) }], options, write), { done: true, value: 'готово' })
+  assert.equal(writes, 2)
+  assert.deepEqual(notes, [])
 })

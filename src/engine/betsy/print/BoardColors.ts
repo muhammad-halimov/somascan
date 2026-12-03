@@ -10,7 +10,7 @@
 export type Rgb = readonly [number, number, number]
 
 /** Состояния ячеек по цвету. «green» — готов к печати. */
-export const BOARD_PALETTE = {
+const BOARD_PALETTE = {
   green: [0, 128, 0],
   yellow: [255, 255, 0],
   red: [255, 0, 0],
@@ -32,7 +32,7 @@ const SELECTED_TOLERANCE = 40
 const BASE_RANGE = [-30, 285] as const
 
 /** Цвет ячейки: состояние и выделена ли. */
-export interface CellColor {
+interface CellColor {
   state: CellState
   selected: boolean
 }

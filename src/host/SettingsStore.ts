@@ -27,6 +27,11 @@ import { activeFiles, DEFAULT_SETTINGS, mergeSettings, parseSettings, PASSWORD_M
 /** Что не удалось расшифровать: пароль сетевого диска или ключ Google. */
 export type SecretKind = 'smb' | 'drive'
 
+/** Пометка зашифрованного системным хранилищем значения в `state.json` (дальше — base64). */
+const ENCRYPTED = 'enc:'
+/** Пометка значения без шифрования (шифрование недоступно; дальше — base64 текста). */
+const PLAIN = 'raw:'
+
 /** Хранилище настроек. */
 export class SettingsStore extends Store<AppSettings> {
   /** Файл настроек. */
@@ -35,7 +40,7 @@ export class SettingsStore extends Store<AppSettings> {
   private readonly onError: (error: string) => void
   /** Куда сообщать, что пароль или ключ не расшифровался. */
   private readonly onSecretLost: (kind: SecretKind) => void
-  /** Расшифрованные значения: сохранённое (`enc:…`, `raw:…`) → текст; `null` — не расшифровалось. */
+  /** Расшифрованные значения: сохранённое (`ENCRYPTED…`, `PLAIN…`) → текст; `null` — не расшифровалось. */
   private readonly plain = new Map<string, string | null>()
   /** Идёт чтение с диска — сохранять нечего. */
   private loading = false
@@ -79,8 +84,8 @@ export class SettingsStore extends Store<AppSettings> {
     const { smb, googleDrive } = this.getSnapshot()
     const secrets = [['smb', smb.password], ['drive', googleDrive.token]] as const
     for (const [kind, stored] of secrets) if (stored && this.decode(stored) === null) this.onSecretLost(kind)
-    if (!secrets.some(([, stored]) => stored.startsWith('raw:')) || !SettingsStore.encryptionAvailable()) return
-    const reseal = (stored: string) => (stored.startsWith('raw:') ? this.encode(this.decode(stored) ?? '') : stored)
+    if (!secrets.some(([, stored]) => stored.startsWith(PLAIN)) || !SettingsStore.encryptionAvailable()) return
+    const reseal = (stored: string) => (stored.startsWith(PLAIN) ? this.encode(this.decode(stored) ?? '') : stored)
     this.update({ smb: { password: reseal(smb.password) }, googleDrive: { token: reseal(googleDrive.token) } })
   }
 
@@ -169,8 +174,8 @@ export class SettingsStore extends Store<AppSettings> {
     if (this.plain.has(stored)) return this.plain.get(stored)!
     let text: string | null = null
     try {
-      if (stored.startsWith('enc:')) text = safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'))
-      else if (stored.startsWith('raw:')) text = Buffer.from(stored.slice(4), 'base64').toString()
+      if (stored.startsWith(ENCRYPTED)) text = safeStorage.decryptString(Buffer.from(stored.slice(ENCRYPTED.length), 'base64'))
+      else if (stored.startsWith(PLAIN)) text = Buffer.from(stored.slice(PLAIN.length), 'base64').toString()
     } catch {
       // доступ к связке ключей не разрешён или ключ системного хранилища сменился
     }
@@ -178,10 +183,10 @@ export class SettingsStore extends Store<AppSettings> {
     return text
   }
 
-  /** Шифрует пароль или ключ для `state.json` (шифрования нет — `raw:`); расшифровка запоминается сразу. */
+  /** Шифрует пароль или ключ для `state.json` (шифрования нет — `PLAIN`); расшифровка запоминается сразу. */
   private encode(plain: string): string {
     if (!plain) return ''
-    const stored = SettingsStore.encryptionAvailable() ? 'enc:' + safeStorage.encryptString(plain).toString('base64') : 'raw:' + Buffer.from(plain).toString('base64')
+    const stored = SettingsStore.encryptionAvailable() ? ENCRYPTED + safeStorage.encryptString(plain).toString('base64') : PLAIN + Buffer.from(plain).toString('base64')
     this.plain.set(stored, plain)
     return stored
   }

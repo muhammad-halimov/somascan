@@ -68,7 +68,6 @@
     "ids": "Element IDs",
     "id": {
       "linked": "linked to an existing block",
-      "created": "new block",
       "renamed": "block title updated",
       "adopted": "moved to this Consum",
       "backfill": "ID is written to Consum",
@@ -88,6 +87,7 @@
     "skipped": "Need attention: {{n}}",
     "unconfigured": "Consum projects not set up (Links tab)",
     "oldHeats": "Old heats not closed — check whether they should be marked yellow",
+    "oldHeatsItem": "Ø{{dia}} {{form}}: {{heats}}",
     "warnings": "Warnings",
     "notes": "Notes",
     "problems": "The check after writing found differences",
@@ -109,7 +109,7 @@
     "labSignature": "Lab technician’s signature: {{file}}",
     "labNoSignature": "Lab technician’s signature: not chosen",
     "nothingLabRead": "The table has no filled Rc decofr., Nr.bul. and Data.",
-    "betsy": "Betsy report · row 6",
+    "betsy": "Betsy report · row {{row}}",
     "betsyElement": "Element {{code}} · series {{serie}} · TURNAT LA {{cast}}",
     "betsyLab": "Laboratory table: row {{row}}, Nr.bul. {{bulletin}}",
     "betsyOthers": "{{n}} more rows matched",
@@ -119,6 +119,8 @@
     "printBoard": "Selected on the board: {{pcs}} — the Betsy reports were not opened",
     "printTemplate": "Template: {{template}}",
     "printFile": "Sheet: {{file}}",
+    "printSigned": "Inspector’s signature: rows {{rows}}",
+    "printSigned_atelier": "Workshop’s signature: rows {{rows}}",
     "printPassed": "Checks passed: {{n}}",
     "printFailed": "Checks failed: {{n}}",
     "nothingPrint": "Nothing was printed."

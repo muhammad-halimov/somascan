@@ -4,23 +4,26 @@
  *   sync.mjs --laborator --migrate [--apply] <Laborator.xlsx>
  *
  * Порядок:
- *   1. Шапка и колонки; таблица уже разделена — изменений нет.
+ *   1. Шапка и колонки; таблица уже разделена — изменений нет. Разделённая прежде без «Rc transf.» — делится
+ *      только она.
  *   2. План: какие ячейки делятся, какие остаются как были (опечатка, объединение) — с причиной в журнале.
  *   3. С записью: таблица открыта в редакторе или её пишет другой прогон — миграция не выполняется (ошибка
- *      с причиной: это разовое действие, само оно не повторится). Рядом уже есть «<имя> Orig.xlsx» — тоже.
+ *      с причиной: это разовое действие, само оно не повторится).
  *   4. Проверка новой книги до подмены (прежние значения на своих местах со сдвигом, разделённые — в новых колонках),
- *      бэкап (`backup/Laborator`), затем оригинал переименовывается в «<имя> Orig.xlsx», а новая книга ложится
- *      на место таблицы (`SafeSave.bytesKeeping`).
+ *      бэкап (`backup/Laborator`), затем оригинал переименовывается в «<имя> Orig.xlsx» (есть — «<имя> Orig 2.xlsx»
+ *      и дальше: прежний оригинал не затирается), а новая книга ложится на место таблицы (`SafeSave.bytesKeeping`).
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { message, MessageError } from '@/shared/messages'
 import { ENGINE_EXIT } from '@/shared/protocol'
 import { cellText, cellValue } from '../Cells'
-import { Backups, EditorLock, FileBusyError, FileLock } from '../FileGuard'
+import { dateLabel } from '../dates'
+import { Backups, guardedWriteOrFail, type BackupFile, type StopCodes } from '../FileGuard'
 import type { RunReport } from '../RunReport'
-import { SafeSave } from '../SyncWriter'
-import { dateLabel, finalAddress, finalColumn, LaboratorBook, type LabLayout, type SplitPlan } from './LaboratorBook'
+import { SafeSave } from '../SafeSave'
+import { resultColumns } from './LabHeader'
+import { finalAddress, finalColumn, LaboratorBook, type LabLayout, type SplitPlan } from './LaboratorBook'
 
 /** Параметры миграции. */
 export interface LabMigrationOptions {
@@ -31,10 +34,19 @@ export interface LabMigrationOptions {
   backupDays: number
 }
 
-/** Имя, под которым остаётся оригинал: «Laborator.xlsx» → «Laborator Orig.xlsx». */
+/** Почему миграция не выполняется: таблица открыта, её пишет другой прогон или её сохранили во время прогона. */
+const STOP_CODES: StopCodes = { open: 'laborator.open', busy: 'laborator.busy', changed: 'laborator.changed' }
+
+/**
+ * Имя, под которым остаётся оригинал: «Laborator.xlsx» → «Laborator Orig.xlsx»; такой уже есть (таблицу делили
+ * прежде) — «Laborator Orig 2.xlsx», «Laborator Orig 3.xlsx»…
+ */
 export function originalName(file: string): string {
   const ext = path.extname(file)
-  return path.join(path.dirname(file), `${path.basename(file, ext)} Orig${ext}`)
+  const name = (n: number) => path.join(path.dirname(file), `${path.basename(file, ext)} Orig${n > 1 ? ` ${n}` : ''}${ext}`)
+  let n = 1
+  while (fs.existsSync(name(n))) n++
+  return name(n)
 }
 
 /** Миграция таблицы лаборатории. */
@@ -82,36 +94,22 @@ export class LaboratorMigration {
     }
 
     const keep = originalName(file)
-    if (fs.existsSync(keep)) throw new MessageError(message('laborator.origExists', { file: path.basename(keep) }))
+    const backed: BackupFile[] = [{ file, kind: 'laborator' }]
     // открытая таблица: сохранение из редактора вернуло бы прежний вид поверх разделённого
-    if (this.options.guardOpenFiles && EditorLock.find(file)) throw new MessageError(message('laborator.open', { file: name }))
-    const lock = new FileLock(file)
-    try {
-      lock.acquire()
-    } catch (error) {
-      if (!(error instanceof FileBusyError)) throw error
-      throw new MessageError(message('laborator.busy', { reason: error.msg }))
-    }
-    try {
-      for (const n of lock.notes) report.note(n)
-      const now = fs.statSync(file)
-      if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) throw new MessageError(message('laborator.changed', { file: name }))
+    await guardedWriteOrFail([{ file, before }], { guardOpenFiles: this.options.guardOpenFiles, note: (n) => report.note(n) }, STOP_CODES, async () => {
       const original = book.snapshot()
       book.split(layout, plan)
       const bytes = await book.toBytes()
       this.verify(await LaboratorBook.open(bytes), original, layout, plan, name)
-      new Backups(this.options.backupDays).save([{ file, kind: 'laborator' }], this.stamp)
-      summary.backup = this.stamp
-      report.say('tech.backup', { stamp: this.stamp, files: `--laborator "${file}"` }, 'ok')
+      new Backups(this.options.backupDays).save(backed, this.stamp)
+      report.backedUp(this.stamp, backed)
       await SafeSave.bytesKeeping(file, bytes, keep)
-      summary.original = path.basename(keep)
-      summary.wrote = true
-      summary.verified = true
-      report.say('tech.labSaved', { file: name, original: summary.original }, 'ok')
-      return ENGINE_EXIT.ok
-    } finally {
-      lock.release()
-    }
+    })
+    summary.original = path.basename(keep)
+    summary.wrote = true
+    summary.verified = true
+    report.say('tech.labSaved', { file: name, original: summary.original }, 'ok')
+    return ENGINE_EXIT.ok
   }
 
   /**
@@ -137,15 +135,12 @@ export class LaboratorMigration {
     }
     const target = saved.workbook.getWorksheet(sheet)!
     for (const { row, split, parsed } of plan.cells) {
-      const at = finalColumn(layout, split.column)
-      const [value, bulletin, date] = split.withValue ? [at, at + 1, at + 2] : [null, at, at + 1]
+      const { value, bulletin, date } = resultColumns(finalColumn(layout, split.column), split.withValue)
+      const savedDate = cellValue(target.getCell(row, date))
       const ok =
         (value === null || cellValue(target.getCell(row, value)) === parsed.value) &&
         cellText(target.getCell(row, bulletin)) === (parsed.bulletin ?? '') &&
-        (() => {
-          const v = cellValue(target.getCell(row, date))
-          return parsed.date ? v instanceof Date && dateLabel(v) === dateLabel(parsed.date) : v === null
-        })()
+        (parsed.date ? savedDate instanceof Date && dateLabel(savedDate) === dateLabel(parsed.date) : savedDate === null)
       if (!ok) throw fail(row, split.column)
     }
   }

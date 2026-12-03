@@ -1,30 +1,34 @@
 /**
- * Запись прогона в файлы и проверка после записи.
+ * Запись прогона в файлы и проверка после записи. Шаги — по методу на каждый:
  *
- * Порядок:
- *   1. Открыт ли файл в редакторе? Sarjele или Probe открыты — запись откладывается целиком (они должны меняться
- *      вместе); открыт только Consum — откладываются его ID.
- *   2. Блокировки всех записываемых файлов (`<файл>.lock`). Занято другим прогоном — запись откладывается.
- *   3. Бэкап под одной меткой (откат — `--restore <метка>`).
- *   4. Sarjele → Probe → Consum. Каждый файл — через временный файл с проверкой и подменой.
- *   5. Проверка: файлы перечитываются и сравниваются с расчётом (расход по плавкам, ID у блоков и в реестре,
- *      закраска плавок, ID в Consum). Расхождение не откатывает запись (бэкап есть), а попадает в журнал.
- * Каждый файл пишется через временный файл (`SafeSave`).
+ *   1. `findOpen`  Открыт ли файл в редакторе? Sarjele или Probe открыты — запись откладывается целиком (они должны
+ *                  меняться вместе; проверяются, если включено «Не писать в открытые файлы»); открыт Consum
+ *                  (проверяется всегда) — откладываются только его ID.
+ *   2. `lockFiles` Блокировки записываемых файлов (`<файл>.lock`). Sarjele или Probe пишет другой прогон — запись
+ *                  откладывается целиком; Consum — откладываются его ID.
+ *   3. `backup`    Бэкап под одной меткой (откат — `--restore <метка>`).
+ *   4. `save`      Sarjele → Probe → Consum, каждый файл — через временный файл с проверкой и подменой (`SafeSave`).
+ *   5. `check`     Файлы перечитываются и сравниваются с расчётом (расход по плавкам, ID у блоков и в реестре,
+ *                  закраска плавок, ID в Consum). Расхождение не откатывает запись (бэкап есть), а попадает в журнал.
+ *
  * Отложенная запись — не ошибка: движок завершается с кодом 3, и программа повторит прогон, когда файл закроют.
+ *
+ * РИСК: Consum проверяется на замок редактора и при выключенном «Не писать в открытые файлы» — его ID ждут, пока
+ * Consum открыт.
  */
 import fs from 'node:fs'
-import path from 'node:path'
 import ExcelJS from 'exceljs'
-import { message, type Message, type MessageCode } from '@/shared/messages'
+import { message, MessageError, type Message, type MessageCode } from '@/shared/messages'
 import type { SummaryDeferred } from '@/shared/protocol'
-import { CONSUM_SHEET, ConsumBook } from './books/ConsumBook'
+import { CONSUM_SHEET, ConsumBook, ID_HEADER_TITLE } from './books/ConsumBook'
 import { patchIds } from './books/ConsumIdPatcher'
 import { ProbeBook } from './books/ProbeBook'
 import { SarjeleBook } from './books/SarjeleBook'
 import { SarjeleWriter } from './books/SarjeleWriter'
-import { Backups, EditorLock, FileBusyError, FileLock, type BackupFile } from './FileGuard'
+import { Backups, DEFER_CODES, deferral, WriteGuard, type BackupFile, type BusyStop, type OpenStop } from './FileGuard'
 import type { ChangeSet, PlanResult } from './planning/Planner'
 import type { RunReport } from './RunReport'
+import { SafeSave } from './SafeSave'
 import type { Workspace } from './Workspace'
 
 /** Итог записи. */
@@ -45,6 +49,17 @@ interface VerifyInput {
   consum?: { ids: ReadonlyMap<number, string> }
 }
 
+/**
+ * Отложенная запись: `tables` — Sarjele или Probe (откладывается вся запись), `consumIds` — Consum (откладываются
+ * только его ID, Sarjele и Probe пишутся).
+ */
+interface Deferral {
+  kind: 'tables' | 'consumIds'
+  entry: SummaryDeferred
+  /** Предупреждение в журнал (у отсрочки всей записи). */
+  warning: Message
+}
+
 /** Сколько расхождений проверки выводить в журнал. */
 const MAX_PROBLEMS = 10
 /** Допуск сравнения кг (расход в целых кг). */
@@ -52,73 +67,16 @@ const KG_TOLERANCE = 0.5
 /** Заметки, которые в итоге окна уже есть в другом виде (ID, листы, открытые плавки). */
 const TEXT_ONLY_NOTES = new Set<MessageCode>(['note.renamed', 'note.idMoved', 'note.linked', 'note.blockCreated', 'note.sheetCreated', 'note.heatReopened'])
 
-/**
- * Замена файла таблицы: временный файл → проверка, что он открывается как книга → подмена переименованием
- * (одна атомарная операция: при сбое посреди записи оригинал остаётся целым).
- */
-export class SafeSave {
-  /** Записывает книгу ExcelJS на место `file`. Блокировку берёт вызывающий. */
-  static async workbook(file: string, workbook: ExcelJS.Workbook): Promise<void> {
-    const tmp = `${file}.tmp`
-    await workbook.xlsx.writeFile(tmp)
-    await SafeSave.assertReadable(tmp)
-    fs.renameSync(tmp, file)
-  }
-
-  /**
-   * Записывает готовые байты (Consum правится прямо в XML, рапорт Betsy — в XML документа). Блокировку берёт
-   * вызывающий.
-   * @param check Проверка временного файла до подмены (по умолчанию — открывается как книга Excel).
-   */
-  static async bytes(file: string, bytes: Uint8Array, check: (tmp: string) => Promise<unknown> = SafeSave.assertReadable): Promise<void> {
-    const tmp = `${file}.tmp`
-    fs.writeFileSync(tmp, bytes)
-    await check(tmp)
-    fs.renameSync(tmp, file)
-  }
-
-  /**
-   * Записывает готовые байты на место `file`, а прежний файл оставляет рядом под именем `keep` (миграция таблицы
-   * лаборатории: «Laborator.xlsx» → «Laborator Orig.xlsx»). Не удалась подмена — прежний файл возвращается на место.
-   * Блокировку берёт вызывающий; файла `keep` быть не должно.
-   */
-  static async bytesKeeping(file: string, bytes: Uint8Array, keep: string): Promise<void> {
-    const tmp = `${file}.tmp`
-    fs.writeFileSync(tmp, bytes)
-    await SafeSave.assertReadable(tmp)
-    fs.renameSync(file, keep)
-    try {
-      fs.renameSync(tmp, file)
-    } catch (error) {
-      fs.renameSync(keep, file)
-      throw error
-    }
-  }
-
-  /**
-   * Записывает книгу под блокировкой.
-   * @returns Заметки о снятых брошенных блокировках.
-   * @throws {FileBusyError} Файл записывает другой прогон.
-   */
-  static async lockedWorkbook(file: string, workbook: ExcelJS.Workbook): Promise<Message[]> {
-    const lock = new FileLock(file)
-    await lock.with(() => SafeSave.workbook(file, workbook))
-    return lock.notes
-  }
-
-  /** Проверяет, что файл открывается как книга. */
-  private static async assertReadable(file: string): Promise<void> {
-    await new ExcelJS.Workbook().xlsx.readFile(file)
-  }
-}
-
 /** Пишет изменения прогона. */
 export class SyncWriter {
   private readonly ws: Workspace
   private readonly report: RunReport
   private readonly stamp: string
+  /** Предупреждения и заметки записи: в журнал — после записи файлов (при отсрочке всей записи не выводятся). */
   private readonly warnings: Message[] = []
   private readonly notes: Message[] = []
+  /** Отложенное — по порядку. */
+  private readonly deferrals: Deferral[] = []
 
   constructor(ws: Workspace, report: RunReport, stamp: string) {
     this.ws = ws
@@ -128,139 +86,152 @@ export class SyncWriter {
 
   /** Пишет изменения. */
   async write(result: PlanResult, changes: ChangeSet): Promise<WriteOutcome> {
-    const { options, consum } = this.ws
-    const { notes, warnings, report } = this
-    const deferred: SummaryDeferred[] = []
-    const out: WriteOutcome = { deferred, problems: null, wrote: false, consumAfter: null }
-
+    const out: WriteOutcome = { deferred: [], problems: null, wrote: false, consumAfter: null }
     // 1. открытые файлы
-    if (options.guardOpenFiles) {
-      for (const [need, file] of [[changes.sarjele, options.sarjele], [changes.probe, options.probe]] as const) {
-        const busy = need ? SyncWriter.editorBusy(file) : null
-        if (busy) deferred.push(busy)
-      }
-      if (deferred.length) {
-        for (const d of deferred) report.warning(d.reason, false)
-        return out
-      }
-    }
-    let writeConsum = changes.consum
-    const consumIds = changes.consumIds
-    if (writeConsum) {
-      const busy = SyncWriter.editorBusy(options.consum)
-      if (busy) {
-        notes.push(message('note.consumIdsDeferred', { n: consumIds.size }))
-        deferred.push(busy)
-        writeConsum = false
-      }
-    }
-
-    // 2. блокировки
-    const locks = new Map<string, FileLock>()
-    const lockFile = (file: string): SummaryDeferred | null => {
-      const lock = new FileLock(file)
-      try {
-        lock.acquire()
-        locks.set(file, lock)
-        notes.push(...lock.notes)
-        return null
-      } catch (e) {
-        if (e instanceof FileBusyError) return { file: path.basename(file), reason: e.msg, lockFile: null }
-        throw e
-      }
-    }
-    const consumName = path.basename(options.consum)
+    this.findOpen(changes)
+    if (this.tablesDeferred()) return this.deferAll(out)
+    const guard = new WriteGuard((n) => this.notes.push(n))
     try {
-      for (const [need, file] of [[changes.sarjele, options.sarjele], [changes.probe, options.probe]] as const) {
-        const busy = need ? lockFile(file) : null
-        if (busy) deferred.push(busy)
-      }
-      if (deferred.some((d) => d.file !== consumName)) {
-        for (const d of deferred) if (d.file !== consumName) report.warning(message('warn.deferredBusy', { reason: d.reason }), false)
-        notes.length = 0
-        return out
-      }
-      if (writeConsum) {
-        const busy = lockFile(options.consum)
-        if (busy) {
-          notes.push(message('note.consumNotUpdated', { reason: busy.reason }))
-          deferred.push(busy)
-          writeConsum = false
-        }
-      }
-
+      // 2. блокировки
+      this.lockFiles(changes, guard)
+      if (this.tablesDeferred()) return this.deferAll(out)
       // 3. бэкап
-      const backed: BackupFile[] = [{ file: options.sarjele, kind: 'sarjele' }, { file: options.probe, kind: 'probe' }, ...(changes.consum ? [{ file: options.consum, kind: 'consum' as const }] : [])]
-      new Backups(options.backupDays).save(backed, this.stamp)
-      report.summary.backup = this.stamp
-      report.say('tech.backup', { stamp: this.stamp, files: backed.map((t) => `"${t.file}"`).join(' ') }, 'ok')
-
+      this.backup(changes)
       // 4. запись
-      const verify: VerifyInput = {}
-      if (changes.sarjele) {
-        const wb = new ExcelJS.Workbook()
-        await wb.xlsx.readFile(options.sarjele)
-        const r = new SarjeleWriter(wb, this.ws.probe).apply({
-          plan: changes.plan,
-          acts: changes.acts,
-          consumIds,
-          catalog: this.ws.catalog,
-          ownership: this.ws.ownership,
-          source: this.ws.source,
-          periodKey: consum.period.key,
-        })
-        warnings.push(...r.warnings)
-        notes.push(...r.notes)
-        await SafeSave.workbook(options.sarjele, wb)
-        out.wrote = true
-        verify.sarjele = { used: result.allocator.used, ids: r.placedIds }
-        const links = changes.acts.filter((a) => a.res.kind === 'migrate' || a.res.kind === 'new').length
-        report.line()
-        report.say('tech.sarjeleSaved', { blocks: changes.plan.length, links }, 'ok')
-      }
-      if (changes.probe) {
-        const wb = new ExcelJS.Workbook()
-        await wb.xlsx.readFile(options.probe)
-        notes.push(...this.ws.probe.paint(wb, result.toClose, result.toReopen))
-        await SafeSave.workbook(options.probe, wb)
-        out.wrote = true
-        verify.probe = { closed: result.toClose, reopened: result.toReopen }
-        report.say('tech.probeSaved', { closed: result.toClose.size, reopened: result.toReopen.size }, 'ok')
-      }
-      if (writeConsum) await this.writeConsumIds(consumIds, verify, out)
-      for (const w of warnings) report.warning(w)
-      for (const n of notes) report.note(n, !TEXT_ONLY_NOTES.has(n.code))
-
+      const verify = await this.save(result, changes, out)
+      for (const w of this.warnings) this.report.warning(w)
+      for (const n of this.notes) this.report.note(n, !TEXT_ONLY_NOTES.has(n.code))
       // 5. проверка
-      out.problems = await this.verify(verify)
-      if (!out.problems.length) report.say('tech.verifyOk', undefined, 'ok')
-      else {
-        for (const p of out.problems.slice(0, MAX_PROBLEMS)) report.caution('tech.verifyProblem', { problem: p })
-        if (out.problems.length > MAX_PROBLEMS) report.caution('tech.verifyMore', { n: out.problems.length - MAX_PROBLEMS })
-      }
+      out.problems = await this.check(verify)
+      out.deferred = this.deferrals.map((d) => d.entry)
       return out
     } finally {
-      for (const lock of locks.values()) lock.release()
+      guard.release()
     }
   }
 
-  /** Файл открыт в редакторе — запись в него откладывается; иначе `null`. */
-  private static editorBusy(file: string): SummaryDeferred | null {
-    const lock = EditorLock.find(file)
-    return lock ? { file: path.basename(file), reason: message('warn.deferredOpen', { file: path.basename(file) }), lockFile: lock.lockFile } : null
+  /** Файлы таблиц, которые пишутся: Sarjele и Probe — если в них есть изменения. */
+  private tables(changes: ChangeSet): string[] {
+    const { options } = this.ws
+    return [...(changes.sarjele ? [options.sarjele] : []), ...(changes.probe ? [options.probe] : [])]
+  }
+
+  /** Пишутся ли ID в Consum: есть изменения и запись не отложена. */
+  private writesConsum(changes: ChangeSet): boolean {
+    return changes.consum && !this.deferrals.some((d) => d.kind === 'consumIds')
+  }
+
+  /** Отложена ли вся запись (Sarjele или Probe). */
+  private tablesDeferred(): boolean {
+    return this.deferrals.some((d) => d.kind === 'tables')
+  }
+
+  /** Откладывает запись: файл открыт в редакторе или его пишет другой прогон. */
+  private defer(kind: Deferral['kind'], stop: OpenStop | BusyStop): void {
+    this.deferrals.push({ kind, ...deferral(stop, DEFER_CODES) })
+  }
+
+  /** Вся запись отложена: предупреждения об отсрочке Sarjele и Probe; итог — все отсрочки. */
+  private deferAll(out: WriteOutcome): WriteOutcome {
+    for (const d of this.deferrals) if (d.kind === 'tables') this.report.warning(d.warning, false)
+    out.deferred = this.deferrals.map((d) => d.entry)
+    return out
+  }
+
+  /** 1. Открытые в редакторе файлы (см. описание модуля). */
+  private findOpen(changes: ChangeSet): void {
+    const { options } = this.ws
+    if (options.guardOpenFiles) {
+      for (const file of this.tables(changes)) {
+        const open = WriteGuard.open(file)
+        if (open) this.defer('tables', open)
+      }
+      if (this.tablesDeferred()) return
+    }
+    const open = changes.consum ? WriteGuard.open(options.consum) : null
+    if (open) {
+      this.notes.push(message('note.consumIdsDeferred', { n: changes.consumIds.size }))
+      this.defer('consumIds', open)
+    }
+  }
+
+  /** 2. Блокировки: сначала Sarjele и Probe (заняты — вся запись отложена), затем Consum. */
+  private lockFiles(changes: ChangeSet, guard: WriteGuard): void {
+    for (const file of this.tables(changes)) {
+      const busy = guard.lock(file)
+      if (busy) this.defer('tables', busy)
+    }
+    if (this.tablesDeferred() || !this.writesConsum(changes)) return
+    const busy = guard.lock(this.ws.options.consum)
+    if (busy) {
+      this.notes.push(message('note.consumNotUpdated', { reason: busy.reason }))
+      this.defer('consumIds', busy)
+    }
+  }
+
+  /** 3. Бэкап под меткой прогона: Sarjele и Probe, Consum — если в нём есть изменения (даже если его ID отложены). */
+  private backup(changes: ChangeSet): void {
+    const { options } = this.ws
+    const backed: BackupFile[] = [{ file: options.sarjele, kind: 'sarjele' }, { file: options.probe, kind: 'probe' }, ...(changes.consum ? [{ file: options.consum, kind: 'consum' as const }] : [])]
+    new Backups(options.backupDays).save(backed, this.stamp)
+    this.report.backedUp(this.stamp, backed)
+  }
+
+  /** 4. Запись: Sarjele → Probe → ID в Consum. @returns Что проверить после записи. */
+  private async save(result: PlanResult, changes: ChangeSet, out: WriteOutcome): Promise<VerifyInput> {
+    const verify: VerifyInput = {}
+    if (changes.sarjele) verify.sarjele = await this.saveSarjele(result, changes, out)
+    if (changes.probe) verify.probe = await this.saveProbe(result, out)
+    if (this.writesConsum(changes)) await this.writeConsumIds(changes.consumIds, verify, out)
+    return verify
+  }
+
+  /** Блоки и реестр ID в Sarjele. */
+  private async saveSarjele(result: PlanResult, changes: ChangeSet, out: WriteOutcome): Promise<VerifyInput['sarjele']> {
+    const { options, consum } = this.ws
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(options.sarjele)
+    const r = new SarjeleWriter(wb, this.ws.probe).apply({
+      plan: changes.plan,
+      acts: changes.acts,
+      consumIds: changes.consumIds,
+      catalog: this.ws.catalog,
+      ownership: this.ws.ownership,
+      source: this.ws.source,
+      periodKey: consum.period.key,
+    })
+    this.warnings.push(...r.warnings)
+    this.notes.push(...r.notes)
+    await SafeSave.workbook(options.sarjele, wb)
+    out.wrote = true
+    const links = changes.acts.filter((a) => a.res.kind === 'migrate' || a.res.kind === 'new').length
+    this.report.line()
+    this.report.say('tech.sarjeleSaved', { blocks: changes.plan.length, links }, 'ok')
+    return { used: result.allocator.used, ids: r.placedIds }
+  }
+
+  /** Закраска плавок в Probe. */
+  private async saveProbe(result: PlanResult, out: WriteOutcome): Promise<VerifyInput['probe']> {
+    const { options } = this.ws
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(options.probe)
+    this.notes.push(...this.ws.probe.paint(wb, result.toClose, result.toReopen))
+    await SafeSave.workbook(options.probe, wb)
+    out.wrote = true
+    this.report.say('tech.probeSaved', { closed: result.toClose.size, reopened: result.toReopen.size }, 'ok')
+    return { closed: result.toClose, reopened: result.toReopen }
   }
 
   /** ID в колонку Consum (правкой XML, без пересохранения книги). */
   private async writeConsumIds(consumIds: Map<number, string>, verify: VerifyInput, out: WriteOutcome): Promise<void> {
     const { options, consum } = this.ws
-    const st = fs.statSync(options.consum)
-    if (st.mtimeMs !== consum.snapshot.mtimeMs || st.size !== consum.snapshot.size) {
+    if (WriteGuard.changed(options.consum, consum.snapshot)) {
       this.notes.push(message('note.consumChanged'))
       return
     }
     try {
       const col = consum.idColumn
-      const r = await patchIds(options.consum, { sheetName: CONSUM_SHEET, col: col.col, header: col.hasHeader ? null : { row: 9, text: 'ID sync' }, ids: consumIds, look: col.look })
+      const r = await patchIds(options.consum, { sheetName: CONSUM_SHEET, col: col.col, header: col.hasHeader ? null : { text: ID_HEADER_TITLE }, ids: consumIds, look: col.look })
       if (!r.buffer) return
       await SafeSave.bytes(options.consum, r.buffer)
       out.wrote = true
@@ -271,8 +242,20 @@ export class SyncWriter {
       const skipped = new Set(r.skipped)
       verify.consum = { ids: new Map([...consumIds].filter(([row]) => !skipped.has(row))) }
     } catch (e) {
-      this.notes.push(message('note.consumNotUpdated', { reason: (e as NodeJS.ErrnoException).code || (e as Error).message }))
+      const reason = e instanceof MessageError ? e.msg : (e as NodeJS.ErrnoException).code || (e as Error).message
+      this.notes.push(message('note.consumNotUpdated', { reason }))
     }
+  }
+
+  /** 5. Проверка после записи: расхождения — в журнал. @returns Расхождения (пусто — всё совпало). */
+  private async check(verify: VerifyInput): Promise<Message[]> {
+    const problems = await this.verify(verify)
+    if (!problems.length) this.report.say('tech.verifyOk', undefined, 'ok')
+    else {
+      for (const p of problems.slice(0, MAX_PROBLEMS)) this.report.caution('tech.verifyProblem', { problem: p })
+      if (problems.length > MAX_PROBLEMS) this.report.caution('tech.verifyMore', { n: problems.length - MAX_PROBLEMS })
+    }
+    return problems
   }
 
   /** Перечитывает записанные файлы. @returns Расхождения (пусто — всё совпало). */

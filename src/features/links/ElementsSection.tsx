@@ -9,7 +9,7 @@ import { SelectInput } from '@/components/ui/Inputs'
 import { FormSection, Notice, StatusBadge, type StatusTone } from '@/components/ui/Layout'
 import { Tabs } from '@/components/ui/Tabs'
 import { useMessages } from '@/app/i18n'
-import type { ScanData, ScanElement } from '@/shared/protocol'
+import { LINK_NEW, LINK_SKIP, type ScanData, type ScanElement } from '@/shared/protocol'
 
 /** Какие элементы показывать. */
 type Filter = 'attention' | 'all' | 'new'
@@ -25,6 +25,8 @@ export function ElementsSection({ scan, onLink }: { scan: ScanData; onLink: (e: 
   const isNew = (e: ScanElement) => e.kind === 'new' || e.kind === 'migrate'
   const counts = { attention: scan.elements.filter((e) => e.kind === 'skip').length, new: scan.elements.filter(isNew).length, all: scan.elements.length }
   const list = scan.elements.filter((e) => (filter === 'all' ? true : filter === 'attention' ? e.kind === 'skip' : isNew(e)))
+  // заголовки блоков без привязки — в кавычках языка
+  const orphans = scan.orphans.map((o) => t('elements.orphan', { title: o.title }))
   const groups = new Map<string, ScanElement[]>()
   for (const e of list) {
     const k = multi ? `${e.source} · ${e.project}` : e.project
@@ -57,18 +59,15 @@ export function ElementsSection({ scan, onLink }: { scan: ScanData; onLink: (e: 
         </div>
       ))}
       {scan.orphans.length > 0 && (
-        <Notice full={t('elements.orphans', { n: scan.orphans.length, list: scan.orphans.map((o) => `«${o.title}»`).join(', ') })}>
-          {t('elements.orphans', {
-            n: scan.orphans.length,
-            list: scan.orphans.slice(0, ORPHANS_SHOWN).map((o) => `«${o.title}»`).join(', ') + (scan.orphans.length > ORPHANS_SHOWN ? '…' : ''),
-          })}
+        <Notice full={t('elements.orphans', { n: scan.orphans.length, list: orphans.join(', ') })}>
+          {t('elements.orphans', { n: scan.orphans.length, list: orphans.slice(0, ORPHANS_SHOWN).join(', ') + (orphans.length > ORPHANS_SHOWN ? '…' : '') })}
         </Notice>
       )}
     </FormSection>
   )
 }
 
-/** Элемент: как он связан с блоком и выбор блока вручную (`@new`, `@skip`, заголовок блока; пусто — само). */
+/** Элемент: как он связан с блоком и выбор блока вручную (`LINK_NEW`, `LINK_SKIP`, заголовок блока; пусто — само). */
 function ElementRow({ e, onLink }: { e: ScanElement; onLink: (e: ScanElement, value: string | null) => void }) {
   const { t } = useTranslation('links')
   const format = useMessages()
@@ -89,8 +88,8 @@ function ElementRow({ e, onLink }: { e: ScanElement; onLink: (e: ScanElement, va
   const options = useMemo(() => {
     const opts = [
       { value: '', label: t('elements.auto') },
-      { value: '@new', label: t('elements.newBlock') },
-      { value: '@skip', label: t('elements.skip') },
+      { value: LINK_NEW, label: t('elements.newBlock') },
+      { value: LINK_SKIP, label: t('elements.skip') },
       ...e.candidates.map((c) => ({ value: c.title, label: t('elements.candidate', { title: c.title, empty: c.filled ? '' : t('elements.emptyBlock'), score: Math.round(c.score * 100) }) })),
     ]
     if (e.link && !opts.some((o) => o.value === e.link)) opts.push({ value: e.link, label: e.link })

@@ -11,35 +11,32 @@
  *      рисуют общую границу по ячейке слева, и если она в скрытой колонке — линии не видно.
  *   8. Зарегистрированные ID — невидимым форматом.
  *
+ * Входы не меняются, кроме `consumIds`: ID элементов, чей блок не получил ID, оттуда убираются (их не писать в Consum).
+ *
  * РИСК: вид таблицы зависит от того, кому «принадлежит» общая граница со скрытой колонкой; после правок
  * шагов 5–7 проверять настоящий Sarjele глазами.
  * РИСК: «запасным» листом для нового проекта считается любой пустой скрытый лист или лист с именем вроде «1»,
- * «new», «шаблон». Пустой скрытый лист, нужный для другого, будет переименован и показан.
+ * «new», «шаблон» (`isSpareSheetName`). Пустой скрытый лист, нужный для другого, будет переименован и показан.
  */
 import type ExcelJS from 'exceljs'
 import { message, MessageError, type Message } from '@/shared/messages'
 import { safeSheetName } from '@/shared/names'
-import { cellText, cellValue, copyStyle, emptyAt, hasBorder, setStyle, todayLabel, toNumber, type Scalar } from '../Cells'
+import { cellText, cellValue, cloneJson, copyStyle, emptyAt, hasBorder, setStyle, todayLabel, toNumber, type Scalar } from '../Cells'
 import type { Ownership } from '../planning/ElementLinker'
+import { parseHeatForm, type HeatForm } from '../planning/HeatForm'
 import { isRealLine, type PlanAction, type PlanItem, type PlanLine } from '../planning/Planner'
 import type { ProjectCatalog } from '../planning/ProjectCatalog'
 import type { ProbeHeats } from './ProbeBook'
-import { blockRows, classifyBlock, HIDDEN_FORMAT, isFormWord, isModelHeaderAt, modelIdColumnOnly, REGISTRY_SHEET } from './SarjeleBook'
+import {
+  BLOCK_HEADER, blockRows, classifyBlock, ensureRegistryHeader, HIDDEN_FORMAT, isBlockHeaderAt, isFormLabel, isModelHeaderAt, isSpareSheetName,
+  MODEL, MODEL_ID, modelIdColumnOnly, reconcileRows, readRegistryIds, REGISTRY_SHEET, upsertRegistry, type BlockRow, type ReconRow,
+} from './SarjeleBook'
 
 /** Цвета формы в колонке Model. */
-const FORM_COLOR = { Bobina: 'FFC0392B', Bara: 'FF2F75B5' } as const
+const FORM_COLOR: Readonly<Record<HeatForm, string>> = { Bobina: 'FFC0392B', Bara: 'FF2F75B5' }
 
 /** Линия по умолчанию, если у KG нет правой границы. */
 const THIN: Partial<ExcelJS.Border> = { style: 'thin', color: { argb: 'FF000000' } }
-
-/** Имена запасных листов. */
-const SPARE_NAME = /^(\d+|new|new sheet|template|free|spare|шаблон|новый|свободн\S*|пуст\S*|rezerva|liber)$/i
-
-/** Глубокая копия. */
-const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o ?? {})) as T
-
-/** Форма — подпись Bara / Bobina или пусто. */
-const isFormLabel = (x: string) => x === '' || isFormWord(x)
 
 /** Плавка как число, если это число (в Sarjele плавки пишутся числами, где можно). */
 const sarjaValue = (s: string | number): string | number => (isNaN(Number(s)) ? s : Number(s))
@@ -100,6 +97,10 @@ export class SarjeleWriter {
   private readonly probe: ProbeHeats
   /** Раскладки листов книги: считаются при первом обращении к листу. */
   private readonly layouts = new Map<ExcelJS.Worksheet, SheetLayout>()
+  /** Где оказался блок каждого элемента плана (`null` — блок не записан). */
+  private readonly anchors = new Map<PlanItem, BlockAnchor | null>()
+  /** ID в реестре (прочитанные и записанные этим прогоном). */
+  private readonly registryIds = new Set<string>()
   private readonly warnings: Message[] = []
   private readonly notes: Message[] = []
 
@@ -129,13 +130,13 @@ export class SarjeleWriter {
         continue
       }
       this.layout(ws)
-      p.anchor = this.writeBlock(ws, p)
+      this.anchors.set(p, this.writeBlock(ws, p))
     }
     const rg = this.registrySheet()
     const placedIds = this.writeIds(input, rg)
     this.decorate()
     this.hideModelIdColumns()
-    this.drawLeftEdgesAndHideIds(rg)
+    this.drawLeftEdgesAndHideIds()
     return { warnings: this.warnings, notes: this.notes, placedIds }
   }
 
@@ -155,9 +156,8 @@ export class SarjeleWriter {
     if (layout) return layout
     layout = { blocks: [], sample: null }
     const found = layout
-    ws.eachRow((row, r) => row.eachCell((cell, k) => {
-      const v = cellValue(cell)
-      if ((v === 'Model' || v === 'Model ID') && cellText(ws.getCell(r, k + 4)) === 'KG') {
+    ws.eachRow((row, r) => row.eachCell((_cell, k) => {
+      if (isBlockHeaderAt(ws, r, k)) {
         let n = 0
         while (!emptyAt(ws, r + 1 + n, k, 5)) n++
         found.blocks.push({ col: k, headerRow: r, rows: n })
@@ -196,7 +196,7 @@ export class SarjeleWriter {
       this.layouts.set(spare, { blocks: [], sample: { ...sb, ws: tpl }, place: { col: 3, titleRow: 2 }, fresh: true })
       return spare
     }
-    const ws = this.wb.addWorksheet(name, { views: JSON.parse(JSON.stringify(tpl.views ?? [])) })
+    const ws = this.wb.addWorksheet(name, { views: cloneJson(tpl.views ?? []) })
     for (let i = 0; i < 6; i++) {
       const w = tpl.getColumn(sb.col + i).width
       if (w) ws.getColumn(sb.col + i).width = w
@@ -219,7 +219,7 @@ export class SarjeleWriter {
         if (cellValue(c) != null && cellText(c) !== '') used = true
       }))
       if (used) continue
-      if ((w.state && w.state !== 'visible') || SPARE_NAME.test(w.name.trim())) return w
+      if ((w.state && w.state !== 'visible') || isSpareSheetName(w.name)) return w
     }
     return null
   }
@@ -230,8 +230,7 @@ export class SarjeleWriter {
       if (ws.name === REGISTRY_SHEET) continue
       const found: Array<[number, number, unknown]> = []
       ws.eachRow((row, r) => row.eachCell((cell, c) => {
-        const hv = cellValue(cell)
-        if (c >= 2 && (hv === 'Model' || hv === 'Model ID') && cellText(ws.getCell(r, c + 1)) === 'ø' && cellText(ws.getCell(r, c + 4)) === 'KG') found.push([r, c, hv])
+        if (c >= 2 && isBlockHeaderAt(ws, r, c)) found.push([r, c, cellValue(cell)])
       }))
       for (const [r, c, hv] of found) {
         const cls = classifyBlock(ws, r, c, hv)
@@ -252,8 +251,8 @@ export class SarjeleWriter {
             here.value = pf || null
           }
         }
-        ws.getCell(r, c - 1).value = 'Model ID'
-        ws.getCell(r, c).value = 'Model'
+        ws.getCell(r, c - 1).value = MODEL_ID
+        ws.getCell(r, c).value = MODEL
       }
     }
   }
@@ -277,28 +276,18 @@ export class SarjeleWriter {
    */
   private writeRecon(ws: ExcelJS.Worksheet, p: PlanItem): void {
     const b = p.block!
-    const cc = !b.plain ? b.col - 1 : b.col // код — в колонке слева (Model ID), форма — в Model
-    const fc = !b.plain ? b.col : 0
-    type Row = { r?: number; model: Scalar; form: string; dia: unknown; sarja: unknown; name: unknown; kg: number }
+    const plain = b.state === 'plain'
+    const cc = !plain ? b.col - 1 : b.col // код — в колонке слева (Model ID), форма — в Model
+    const fc = !plain ? b.col : 0
+    type Row = ReconRow & { model: Scalar; form: string; dia: unknown; name: unknown }
     const rows: Row[] = []
     for (let r = b.headerRow + 1; !emptyAt(ws, r, b.col, 5); r++) {
       const v = [1, 2, 3, 4].map((i) => ws.getCell(r, b.col + i).value)
       rows.push({ r, model: ws.getCell(r, cc).value as Scalar, form: fc ? cellText(ws.getCell(r, fc)) : '', dia: v[0], sarja: v[1], name: v[2], kg: toNumber(cellValue(ws.getCell(r, b.col + 4))) ?? 0 })
     }
     const oldN = rows.length
-    for (const c of p.recon!.cuts) {
-      const x = rows.find((q) => q.r === c.row.r)
-      if (x) x.kg -= c.take
-    }
-    for (const a of p.recon!.adds.filter(isRealLine)) {
-      const same = rows.find((q) => String(q.model) === String(a.model) && String(q.sarja) === String(a.sarja))
-      if (same) same.kg += a.kg
-      else {
-        const idx = rows.map((q) => String(q.model)).lastIndexOf(String(a.model))
-        rows.splice(idx < 0 ? rows.length : idx + 1, 0, { model: Number(a.model) || a.model, form: a.form, dia: a.dia, sarja: sarjaValue(a.sarja), name: a.name, kg: a.kg })
-      }
-    }
-    const out = rows.filter((q) => q.kg > 0)
+    const out = reconcileRows(rows, p.recon!.cuts, p.recon!.adds.filter(isRealLine), (a: PlanLine): Row =>
+      ({ model: Number(a.model) || a.model, form: a.form, dia: a.dia, sarja: sarjaValue(a.sarja), name: a.name, kg: a.kg }))
     // новые строки + зазор в одну строку должны быть пусты
     for (let i = oldN; i <= out.length; i++) {
       if (i >= oldN && out.length > oldN && !emptyAt(ws, b.headerRow + 1 + i, b.col, 5)) {
@@ -322,11 +311,13 @@ export class SarjeleWriter {
    */
   private fillBlock(ws: ExcelJS.Worksheet, p: PlanItem, lines: PlanLine[]): BlockAnchor {
     const b = p.block!
+    const plain = b.state === 'plain'
+    const taken = new Set<BlockRow>() // строки блока, уже занятые строками плана
     let end = b.headerRow + b.rows.length // последняя занятая строка блока
     for (const l of lines) {
-      const row = b.rows.find((x) => String(x.model) === String(l.model) && toNumber(x.dia) === l.dia && !x.sarja && !x.used)
+      const row = b.rows.find((x) => String(x.model) === String(l.model) && toNumber(x.dia) === l.dia && !x.sarja && !taken.has(x))
       let r = row?.r
-      if (row) row.used = true
+      if (row) taken.add(row)
       else {
         // доп. строка (расход разбит на две плавки) — только если место свободно
         r = ++end
@@ -334,11 +325,11 @@ export class SarjeleWriter {
           this.warnings.push(message('warn.noRoomRow', { element: p.element, heat: l.sarja }))
           continue
         }
-        for (let i = b.plain ? 0 : -1; i < 5; i++) copyStyle(ws.getCell(end - 1, b.col + i), ws.getCell(r, b.col + i))
-        ws.getCell(r, b.plain ? b.col : b.col - 1).value = l.model as ExcelJS.CellValue
+        for (let i = plain ? 0 : -1; i < 5; i++) copyStyle(ws.getCell(end - 1, b.col + i), ws.getCell(r, b.col + i))
+        ws.getCell(r, plain ? b.col : b.col - 1).value = l.model as ExcelJS.CellValue
         ws.getCell(r, b.col + 1).value = l.dia
       }
-      if (!b.plain) ws.getCell(r!, b.col).value = l.form ?? null // Model: Bara / Bobina
+      if (!plain) ws.getCell(r!, b.col).value = l.form ?? null // Model: Bara / Bobina
       ws.getCell(r!, b.col + 2).value = sarjaValue(l.sarja)
       ws.getCell(r!, b.col + 3).value = l.name
       ws.getCell(r!, b.col + 4).value = l.kg
@@ -368,7 +359,7 @@ export class SarjeleWriter {
       copyStyle(sw.getCell(sample.titleRow, sample.col + i), ws.getCell(t, col + i))
       copyStyle(sw.getCell(sample.headerRow, sample.col + i), ws.getCell(h, col + i))
     }
-    ;(col > 1 ? ['Model ID', 'Model', 'ø', 'Sarje', 'Name', 'KG'] : ['Model', 'ø', 'Sarje', 'Name', 'KG']).forEach((x, i) => (ws.getCell(h, lc + i).value = x))
+    ;(col > 1 ? [MODEL_ID, ...BLOCK_HEADER] : [...BLOCK_HEADER]).forEach((x, i) => (ws.getCell(h, lc + i).value = x))
     ws.mergeCells(t, col, t, col + 3)
     ws.getCell(t, col).value = p.element
     ws.getCell(t, col + 4).value = today
@@ -388,79 +379,85 @@ export class SarjeleWriter {
 
   // ── Шаг 4: ID и реестр ────────────────────────────────────────────────────
 
-  /** Лист реестра: показываемый через «Показать…», со всеми колонками шапки. */
+  /** Лист реестра: показываемый через «Показать…», со всеми колонками шапки; запоминает его ID. */
   private registrySheet(): ExcelJS.Worksheet {
     let rg = this.wb.getWorksheet(REGISTRY_SHEET)
     if (rg && rg.state === 'veryHidden') rg.state = 'hidden'
-    if (!rg) {
-      rg = this.wb.addWorksheet(REGISTRY_SHEET, { state: 'hidden' })
-      rg.addRow(['id', 'проект', 'название в Consum', 'лист Sarjele', 'расход Consum (код → кг)', 'обновлено', 'источник Consum'])
-    }
-    if (!cellText(rg.getCell(1, 7))) rg.getCell(1, 7).value = 'источник Consum'
-    if (!cellText(rg.getCell(1, 8))) rg.getCell(1, 8).value = 'период Consum'
+    if (!rg) rg = this.wb.addWorksheet(REGISTRY_SHEET, { state: 'hidden' })
+    ensureRegistryHeader(rg)
+    for (const id of readRegistryIds(rg)) this.registryIds.add(id)
     return rg
   }
 
-  /** ID у заголовков и записи реестра. @returns Поставленные ID. */
+  /** Где стоит блок элемента: записанный по плану или найденный при чтении; `null` — блока нет. */
+  private anchorOf(a: PlanAction): BlockAnchor | null {
+    return (a.p ? this.anchors.get(a.p) : undefined) ?? ('block' in a.res ? { titleRow: a.res.block.titleRow, col: a.res.block.col } : null)
+  }
+
+  /**
+   * ID у заголовков блоков, переименования и записи реестра. ID, который не удалось поставить, убирается
+   * из `consumIds` (в Consum его не писать).
+   * @returns Поставленные ID.
+   */
   private writeIds(input: SarjeleWriteInput, rg: ExcelJS.Worksheet): string[] {
-    const { acts, consumIds, catalog, ownership, source, periodKey } = input
-    const now = input.now ?? new Date()
+    const { acts, consumIds, catalog } = input
+    const updated = (input.now ?? new Date()).toISOString()
     const placed: string[] = []
     for (const a of acts) {
-      const anchor = a.p?.anchor ?? ('block' in a.res ? { titleRow: a.res.block.titleRow, col: a.res.block.col } : null)
-      if (!anchor) {
+      const anchor = this.anchorOf(a)
+      const ws = anchor ? this.wb.getWorksheet(catalog.sheetOf(a.it.project!) ?? '') : undefined
+      if (!anchor || !ws || !this.placeId(ws, anchor, a)) {
         consumIds.delete(a.it.row)
         continue
       }
-      const ws = this.wb.getWorksheet(catalog.sheetOf(a.it.project!) ?? '')
-      if (!ws) {
-        consumIds.delete(a.it.row)
-        continue
-      }
-      const idc = anchor.col > 1 ? anchor.col - 1 : anchor.col + 5 // ID — слева от названия элемента
-      const idCell = ws.getCell(anchor.titleRow, idc)
-      if (anchor.col > 1) {
-        // переезд со старого места
-        const old = ws.getCell(anchor.titleRow, anchor.col + 5)
-        if (cellText(old) === a.res.id) old.value = null
-      }
-      const cur = cellText(idCell)
-      if (cur && cur !== a.res.id) {
-        this.warnings.push(message('warn.idCellBusy', { element: a.it.name, value: cur }))
-        consumIds.delete(a.it.row)
-        continue
-      }
-      if (!cur) idCell.value = a.res.id
-      setStyle(idCell, { numFmt: HIDDEN_FORMAT })
       placed.push(a.res.id)
       if ('rename' in a.res && a.res.rename) {
         ws.getCell(anchor.titleRow, anchor.col).value = a.it.name
         this.notes.push(message('note.renamed', { id: a.res.id, name: a.it.name }))
       }
-      const vals = [a.res.id, a.it.project, a.it.name, ws.name, JSON.stringify(Object.fromEntries(a.it.need.map((n) => [n.code, n.kg]))), now.toISOString()]
-      let row: number | null = null
-      for (let r = 2; r <= rg.rowCount; r++) if (cellText(rg.getCell(r, 1)) === a.res.id) row = r
-      const target = row ?? rg.rowCount + 1
-      vals.forEach((v, k) => (rg.getCell(target, k + 1).value = v))
-      const cs = cellText(rg.getCell(target, 7))
-      const cp = cellText(rg.getCell(target, 8))
-      if (periodKey) rg.getCell(target, 8).value = periodKey
-      if (!cs) rg.getCell(target, 7).value = source
-      else if (cs !== source && ownership.mine(cs, cp)) {
-        rg.getCell(target, 7).value = source
-        this.notes.push(message('note.idMoved', { id: a.res.id, from: cs, to: source }))
-      }
+      this.register(rg, ws, a, input, updated)
       if (a.res.kind === 'migrate') this.notes.push(message('note.linked', { id: a.res.id, title: a.res.block.title }))
       if (a.res.kind === 'new') this.notes.push(message('note.blockCreated', { id: a.res.id, name: a.it.name }))
     }
     return placed
   }
 
+  /**
+   * Ставит ID слева от названия блока (в колонке A — справа, на прежнем месте) невидимым форматом; с прежнего
+   * места справа ID убирается. @returns `false`, если ячейка занята другим значением.
+   */
+  private placeId(ws: ExcelJS.Worksheet, anchor: BlockAnchor, a: PlanAction): boolean {
+    const idc = anchor.col > 1 ? anchor.col - 1 : anchor.col + 5
+    const idCell = ws.getCell(anchor.titleRow, idc)
+    if (anchor.col > 1) {
+      // переезд со старого места
+      const old = ws.getCell(anchor.titleRow, anchor.col + 5)
+      if (cellText(old) === a.res.id) old.value = null
+    }
+    const cur = cellText(idCell)
+    if (cur && cur !== a.res.id) {
+      this.warnings.push(message('warn.idCellBusy', { element: a.it.name, value: cur }))
+      return false
+    }
+    if (!cur) idCell.value = a.res.id
+    setStyle(idCell, { numFmt: HIDDEN_FORMAT })
+    return true
+  }
+
+  /** Запись реестра по элементу; запись, перешедшая к этому Consum, — с заметкой. */
+  private register(rg: ExcelJS.Worksheet, ws: ExcelJS.Worksheet, a: PlanAction, input: SarjeleWriteInput, updated: string): void {
+    const { ownership, source, periodKey } = input
+    const need = JSON.stringify(Object.fromEntries(a.it.need.map((n) => [n.code, n.kg])))
+    const from = upsertRegistry(rg, { id: a.res.id, project: a.it.project, name: a.it.name, sheet: ws.name, need, updated, source, period: periodKey }, (s, p) => ownership.mine(s, p))
+    if (from) this.notes.push(message('note.idMoved', { id: a.res.id, from, to: source }))
+    this.registryIds.add(a.res.id)
+  }
+
   // ── Шаги 5–8: оформление ──────────────────────────────────────────────────
 
   /** Линия таблицы блока — как правая граница шапки KG. */
   private static tableEdge(ws: ExcelJS.Worksheet, headerRow: number, col: number): Partial<ExcelJS.Border> {
-    return clone(ws.getCell(headerRow, col + 4).border?.right ?? THIN)
+    return cloneJson(ws.getCell(headerRow, col + 4).border?.right ?? THIN)
   }
 
   /** Шаг 5: оформление блоков итогового вида. */
@@ -468,7 +465,7 @@ export class SarjeleWriter {
     for (const ws of this.wb.worksheets) {
       if (ws.name === REGISTRY_SHEET) continue
       ws.eachRow((_row, r) => _row.eachCell((cell, c) => {
-        if (c < 2 || cellValue(cell) !== 'Model' || cellText(ws.getCell(r, c - 1)) !== 'Model ID' || cellText(ws.getCell(r, c + 1)) !== 'ø' || cellText(ws.getCell(r, c + 4)) !== 'KG') return
+        if (c < 2 || !isModelHeaderAt(ws, r, c) || cellText(ws.getCell(r, c - 1)) !== MODEL_ID) return
         const lw = ws.getColumn(c - 1)
         if (!lw.width || lw.width < 11) lw.width = 11
         const mw = ws.getColumn(c)
@@ -476,7 +473,7 @@ export class SarjeleWriter {
         const idc = ws.getCell(r - 1, c - 1)
         const t = ws.getCell(r - 1, c)
         copyStyle(t, idc)
-        setStyle(idc, { font: { ...clone(t.font), size: 10 }, alignment: { horizontal: 'center', vertical: 'middle' }, numFmt: HIDDEN_FORMAT })
+        setStyle(idc, { font: { ...cloneJson(t.font), size: 10 }, alignment: { horizontal: 'center', vertical: 'middle' }, numFmt: HIDDEN_FORMAT })
         copyStyle(cell, ws.getCell(r, c - 1))
         setStyle(ws.getCell(r, c - 1), { numFmt: HIDDEN_FORMAT })
         for (let rr = r + 1; !emptyAt(ws, rr, c, 5); rr++) {
@@ -486,17 +483,17 @@ export class SarjeleWriter {
           const heat = this.probe.heats.get(cellText(ws.getCell(rr, c + 2)))
           const cur = cellText(formC)
           if (heat && cur !== heat.form && isFormLabel(cur)) formC.value = heat.form
-          const form = /^bobina$/i.test(cellText(formC)) ? 'Bobina' : /^bara$/i.test(cellText(formC)) ? 'Bara' : null
+          const form = parseHeatForm(cellText(formC))
           copyStyle(ws.getCell(rr, c + 1), codeC)
-          setStyle(codeC, { font: { name: clone(nameC.font).name, size: 9, color: { argb: 'FF0000FF' } }, alignment: { horizontal: 'center', vertical: 'middle' }, numFmt: HIDDEN_FORMAT })
+          setStyle(codeC, { font: { name: cloneJson(nameC.font).name, size: 9, color: { argb: 'FF0000FF' } }, alignment: { horizontal: 'center', vertical: 'middle' }, numFmt: HIDDEN_FORMAT })
           copyStyle(nameC, formC)
-          setStyle(formC, { font: { ...clone(nameC.font), bold: true, ...(form ? { color: { argb: FORM_COLOR[form] } } : {}) }, alignment: { horizontal: 'center', vertical: 'middle' } })
+          setStyle(formC, { font: { ...cloneJson(nameC.font), bold: true, ...(form ? { color: { argb: FORM_COLOR[form] } } : {}) }, alignment: { horizontal: 'center', vertical: 'middle' } })
         }
         // «Model ID» скрыт — левая граница таблицы теперь у колонки Model
         const lb = SarjeleWriter.tableEdge(ws, r, c)
         for (const rr of blockRows(ws, r, c)) {
           const x = ws.getCell(rr, c)
-          setStyle(x, { border: { ...clone(x.border), left: lb } })
+          setStyle(x, { border: { ...cloneJson(x.border), left: lb } })
         }
         // «Model ID», коды и ID — без рамки и заливки, текст невидим: рамка скрытой ячейки «забирает» общую границу
         idc.style = { numFmt: HIDDEN_FORMAT } as ExcelJS.Style
@@ -513,15 +510,15 @@ export class SarjeleWriter {
       const blanked = new Set<number>()
       ws.eachRow((row, r) => row.eachCell((_cell, c) => {
         if (!isModelHeaderAt(ws, r, c)) return
-        const leftIsModelId = c > 1 && cellText(ws.getCell(r, c - 1)) === 'Model ID'
-        if (c === 2 && cellText(ws.getCell(r, 1)) === 'Model ID') {
+        const leftIsModelId = c > 1 && cellText(ws.getCell(r, c - 1)) === MODEL_ID
+        if (c === 2 && cellText(ws.getCell(r, 1)) === MODEL_ID) {
           // первую колонку не скрываем (слева нет ячейки для линии) — делаем узкой
           const a = ws.getColumn(1)
           if (a.hidden) a.hidden = false
           if (modelIdColumnOnly(ws, 1) && a.width !== 2) a.width = 2
         } else if (leftIsModelId && !ws.getColumn(c - 1).hidden && modelIdColumnOnly(ws, c - 1)) ws.getColumn(c - 1).hidden = true
         else if (leftIsModelId && ws.getColumn(c - 1).hidden && !modelIdColumnOnly(ws, c - 1)) ws.getColumn(c - 1).hidden = false // скрывать нельзя — показываем (ячейки пустые на вид)
-        if (c > 1 && ws.getColumn(c - 1).hidden && cellText(ws.getCell(r, c - 1)) === 'Model ID' && !blanked.has(c - 1)) {
+        if (c > 1 && ws.getColumn(c - 1).hidden && cellText(ws.getCell(r, c - 1)) === MODEL_ID && !blanked.has(c - 1)) {
           // вся скрытая колонка — без рамок: иначе Excel не рисует соседнюю линию
           blanked.add(c - 1)
           for (let rr = 1; rr <= ws.rowCount; rr++) {
@@ -533,22 +530,17 @@ export class SarjeleWriter {
     }
   }
 
-  /** Шаги 7–8: левая линия и невидимые ID. */
-  private drawLeftEdgesAndHideIds(rg: ExcelJS.Worksheet): void {
-    const regIds = new Set<string>()
-    for (let r = 2; r <= rg.rowCount; r++) {
-      const id = cellText(rg.getCell(r, 1))
-      if (id) regIds.add(id)
-    }
+  /** Шаги 7–8: левая линия и невидимые зарегистрированные ID. */
+  private drawLeftEdgesAndHideIds(): void {
     for (const ws of this.wb.worksheets) {
       if (ws.name === REGISTRY_SHEET) continue
-      ws.eachRow((_row, r) => _row.eachCell((cell, c) => {
-        if (cellValue(cell) !== 'Model' || cellText(ws.getCell(r, c + 1)) !== 'ø' || cellText(ws.getCell(r, c + 4)) !== 'KG' || r < 2) return
+      ws.eachRow((_row, r) => _row.eachCell((_cell, c) => {
+        if (!isModelHeaderAt(ws, r, c)) return
         // левая граница таблицы — у колонки Model, у любого блока (слева может быть скрытая или пустая колонка)
         const lb = SarjeleWriter.tableEdge(ws, r, c)
         for (const rr of blockRows(ws, r, c)) {
           const x = ws.getCell(rr, c)
-          if (!hasBorder(x, 'left')) setStyle(x, { border: { ...clone(x.border ?? {}), left: lb } })
+          if (!hasBorder(x, 'left')) setStyle(x, { border: { ...cloneJson(x.border ?? {}), left: lb } })
         }
         // колонка слева скрыта: линию даёт правая граница ближайшей видимой ячейки слева
         let vc = c - 1
@@ -556,13 +548,13 @@ export class SarjeleWriter {
         if (vc >= 1 && vc < c - 1) {
           for (const rr of blockRows(ws, r, c)) {
             const x = ws.getCell(rr, vc)
-            if (!hasBorder(x, 'right')) setStyle(x, { border: { ...clone(x.border ?? {}), right: lb } })
+            if (!hasBorder(x, 'right')) setStyle(x, { border: { ...cloneJson(x.border ?? {}), right: lb } })
           }
         }
         for (const ic of [c - 1, c + 5]) {
           if (ic < 1) continue
           const x = ws.getCell(r - 1, ic)
-          if (regIds.has(cellText(x)) && x.numFmt !== HIDDEN_FORMAT) setStyle(x, { numFmt: HIDDEN_FORMAT })
+          if (this.registryIds.has(cellText(x)) && x.numFmt !== HIDDEN_FORMAT) setStyle(x, { numFmt: HIDDEN_FORMAT })
         }
       }))
     }

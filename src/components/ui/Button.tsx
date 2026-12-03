@@ -1,3 +1,7 @@
+/**
+ * Кнопки: с текстом и необязательной иконкой (текстовая, тональная, «Войти через Google») и кнопка замка,
+ * которая защищает поле или настройку от случайной правки.
+ */
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { LockIcon, LockOpenIcon } from '@/components/icons/Icons'
 import './Button.css'

@@ -5,17 +5,16 @@
  * Ключ доступа (refresh-токен) хранится в настройках зашифрованным, как пароль сетевого диска; access-токен —
  * только в памяти и обновляется сам за минуту до истечения. Отозванный доступ — сообщение «Войдите в Google снова».
  */
-import os from 'node:os'
 import path from 'node:path'
 import { Backups } from '@/engine/FileGuard'
-import { message, MessageError, type Message } from '@/shared/messages'
+import { message, MessageError, type Message, type MessageCode } from '@/shared/messages'
 import type { ActionResult, CheckResult } from '@/shared/protocol'
 import { activeFiles, type AtelierFileKind, type FileKind } from '@/shared/settings'
 import type { AppPaths } from '../AppPaths'
 import type { Journal } from '../Journal'
 import type { SettingsStore } from '../SettingsStore'
 import { DriveClient, DriveError } from './DriveClient'
-import { DriveMirror } from './DriveMirror'
+import { deviceLockOwner, DriveMirror } from './DriveMirror'
 import { CLIENT_FILE, loadClient, OAuthError, refreshAccess, revoke, signIn, type OAuthClient } from './GoogleOAuth'
 
 /** Запас до истечения access-токена, мс. */
@@ -26,6 +25,15 @@ export interface RemoteProblem {
   msg: Message
   retry: boolean
 }
+
+/** Временные ошибки Drive — проходят сами: таблицу пишет другое устройство, нет связи, Drive просит подождать. */
+const TRANSIENT: readonly MessageCode[] = ['drive.busy', 'drive.network', 'drive.rateLimited']
+
+/** Временная ли ошибка Drive (сообщение `driveMessage`): повтор — при следующем прогоне или проверке. */
+export const isTransient = (msg: Message): boolean => TRANSIENT.includes(msg.code)
+
+/** Нет связи с Google — с Drive или с сервером входа (сообщение `driveMessage`). */
+export const isOffline = (msg: Message): boolean => msg.code === 'drive.network'
 
 /** Ошибка Drive или входа → сообщение для журнала и окна. */
 export function driveMessage(error: unknown): Message {
@@ -67,7 +75,7 @@ export class DriveService {
     this.journal = journal
     this.open = open
     this.back = back
-    this.mirror = new DriveMirror(path.join(paths.data, 'drive'), () => this.client(), `somasync:${os.hostname()}`)
+    this.mirror = new DriveMirror(path.join(paths.data, 'drive'), () => this.client(), deviceLockOwner())
   }
 
   /** Место хранения — Google Drive. */
@@ -104,6 +112,7 @@ export class DriveService {
       const tokens = await signIn(client, this.open, this.back)
       if (!tokens.refreshToken) throw new OAuthError('failed', 'no refresh token')
       this.access = { token: tokens.accessToken, expiresAt: tokens.expiresAt }
+      // почта не пришла — подпись вместо неё: пустой аккаунт значил бы «не вошли» (окно, `client`)
       const account = (await new DriveClient(tokens.accessToken).userEmail()) || this.settings.text(message('drive.accountUnknown'))
       this.settings.setDriveAccount(account, tokens.refreshToken)
       this.journal.event('ok', message('drive.signedIn', { account }))
@@ -154,7 +163,7 @@ export class DriveService {
     } catch (error) {
       await this.mirror.release()
       const msg = driveMessage(error)
-      return { msg, retry: msg.code === 'drive.busy' || msg.code === 'drive.network' || msg.code === 'drive.rateLimited' }
+      return { msg, retry: isTransient(msg) }
     }
   }
 
@@ -178,13 +187,15 @@ export class DriveService {
 
   /**
    * Скачивает Consum, изменившиеся на Drive (слежение: локальная копия меняется — прогон по ней).
-   * Нет связи — следующая проверка попробует снова; другая ошибка пишется в журнал один раз, пока не пройдёт.
+   * Оборвалась связь с Drive — следующая проверка попробует снова; другая ошибка (в том числе без связи при обновлении
+   * входа) пишется в журнал один раз, пока не пройдёт.
    */
   async refreshConsums(): Promise<void> {
     try {
       await this.mirror.pull(this.folder(), this.names(['consum']))
       this.refreshError = null
     } catch (error) {
+      // молча — только обрыв связи с самим Drive (`isOffline` шире: и сервер входа)
       if (error instanceof DriveError && error.code === 'network') return
       const msg = driveMessage(error)
       if (msg.code !== this.refreshError) this.journal.event('warn', msg)

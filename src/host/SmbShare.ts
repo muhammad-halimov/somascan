@@ -38,6 +38,9 @@ const OPEN_TIMEOUT_MS = 10_000
 /** Порты SMB: прямой и через NetBIOS (старые серверы). */
 const SMB_PORTS = [445, 139]
 
+/** macOS: список подключённых дисков (куда подключена общая папка). */
+const MOUNT_LIST = '/sbin/mount'
+
 /** Системные ошибки Windows, которые `net use` сообщает чаще всего. */
 const NET_ERROR = {
   accessDenied: 5,
@@ -308,7 +311,7 @@ export class SmbShare {
   /** Куда подключена общая папка сервера (`share` пусто — любая его папка) или `null`. */
   private async mounted(host: string, share: string): Promise<string | null> {
     if (process.platform === 'darwin') {
-      const point = mountPointOf(await run('/sbin/mount', []), host, share)
+      const point = mountPointOf(await run(MOUNT_LIST, []), host, share)
       return point && (await withTimeout(exists(point), OPEN_TIMEOUT_MS, () => false)) ? point : null
     }
     if (process.platform !== 'win32') return null
@@ -347,7 +350,7 @@ export class SmbShare {
         const error = err ? (err.killed ? message('smb.timeout') : macMountError(String(stderr), host)) : null
         if (error) return resolve({ ok: false, error })
         // куда подключено — по списку `mount` (папка может получить имя «Atelier-1»)
-        void run('/sbin/mount', []).then((list) => resolve({ ok: true, mount: mountPointOf(list, host, share) ?? (share ? `${MAC_VOLUMES}/${share}` : MAC_VOLUMES) }))
+        void run(MOUNT_LIST, []).then((list) => resolve({ ok: true, mount: mountPointOf(list, host, share) ?? (share ? `${MAC_VOLUMES}/${share}` : MAC_VOLUMES) }))
       }))
   }
 }

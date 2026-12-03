@@ -8,10 +8,8 @@
 import fs from 'node:fs'
 import { formatIn, message, runHeadline, type Message } from '@/shared/messages'
 import type { Language } from '@/shared/settings'
-import type { JournalEntry, JournalEvent, JournalLevel, JournalRun, RunOutcome, RunSummary, RunTrigger, TechLine } from '@/shared/protocol'
+import { MAX_JOURNAL_ENTRIES, type JournalEntry, type JournalEvent, type JournalLevel, type JournalRun, type RunOutcome, type RunSummary, type RunTrigger, type TechLine } from '@/shared/protocol'
 
-/** Сколько записей держать в памяти. */
-const MAX_ENTRIES = 400
 /** Сколько строк технического вывода держать у прогона. */
 const MAX_RUN_LINES = 4000
 /** Размер файла журнала, после которого он обрезается при запуске. */
@@ -39,12 +37,14 @@ export class Journal {
     return formatIn(this.language(), m)
   }
 
-  /** Уровень строки технического вывода движка (stdout): по её началу. */
+  /**
+   * Уровень строки технического вывода движка (stdout) без кода: сообщения движок пишет кодом (`TECH_MARK`),
+   * как есть — только данные (метки копий, время шагов) и подробности работы с окнами Betsy, где предупреждение
+   * начинается с «!», а ошибка драйвера окон может прийти текстом Windows.
+   */
   static classify(line: string): TechLine['level'] {
-    if (/ОШИБКА|!!!|Error|Traceback/i.test(line)) return 'err'
-    if (/^\s*!|Пропущ|не хватает|НЕТ ОСТАТКА|предупрежд|отложен/i.test(line)) return 'warn'
-    if (/^\s*✔|Записан|Восстановлено|Бэкап/.test(line)) return 'ok'
-    if (/^\s*■/.test(line)) return 'plan'
+    if (/Error/i.test(line)) return 'err'
+    if (/^\s*!/.test(line)) return 'warn'
     return 'info'
   }
 
@@ -113,7 +113,7 @@ export class Journal {
 
   private push(entry: JournalEntry): void {
     this.entries.push(entry)
-    if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES)
+    if (this.entries.length > MAX_JOURNAL_ENTRIES) this.entries.splice(0, this.entries.length - MAX_JOURNAL_ENTRIES)
     this.notify(entry)
   }
 

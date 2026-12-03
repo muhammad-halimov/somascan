@@ -6,7 +6,9 @@
  * многим ячейкам, и `cell.fill = …` перекрасил бы их все разом.
  */
 import type ExcelJS from 'exceljs'
+import { message, MessageError } from '@/shared/messages'
 import { cleanText } from '@/shared/names'
+import { dateLabel } from './dates'
 
 /** Простое значение ячейки. */
 export type Scalar = string | number | boolean | Date | null
@@ -32,6 +34,15 @@ export const text = cleanText
 /** Текст ячейки. */
 export const cellText = (cell: ExcelJS.Cell): string => text(cellValue(cell))
 
+/**
+ * Текст значения как в таблице: дата — «09.01.2026» (`dateLabel`), пусто — `''`, иначе без пробелов по краям
+ * (переносы строк внутри остаются: по ним делится ячейка таблицы лаборатории).
+ */
+export const valueText = (value: unknown): string => (value instanceof Date ? dateLabel(value) : value == null ? '' : String(value).trim())
+
+/** Текст значения для сравнения и журнала: как `valueText`, но и без лишних пробелов внутри. */
+export const cleanValueText = (value: unknown): string => (value instanceof Date ? dateLabel(value) : text(value))
+
 /** Число из значения: само число или первое число в тексте («12 кг» → 12). */
 export function toNumber(v: unknown): number | null {
   if (v == null) return null
@@ -40,13 +51,39 @@ export function toNumber(v: unknown): number | null {
   return m ? Number(m[0]) : null
 }
 
-/** Дата блока: «11.09.26», «06,10,26», «21.02.206» → дата; иначе `null`. Без года — 2026. */
-export function parseBlockDate(v: unknown): Date | null {
+/** Число из значения целиком: конечное число или текст-число («33,3» → 33.3); иначе (текст, пусто) — `null`. */
+export function exactNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*$/.exec(String(value ?? ''))
+  return m ? Number(m[1]!.replace(',', '.')) : null
+}
+
+/**
+ * Год даты блока: четыре цифры — как есть, две — 20xx, три с «20» в начале — пропущенная цифра («206» → 2026);
+ * иначе `null`.
+ */
+function blockYear(digits: string): number | null {
+  if (digits.length === 4) return Number(digits)
+  if (digits.length === 2) return 2000 + Number(digits)
+  return digits.startsWith('20') ? 2020 + Number(digits[2]) : null
+}
+
+/**
+ * Дата блока: «11.09.26», «06,10,26», «21.02.206» (пропущена цифра года) → дата; иначе `null`.
+ * Без года — этот день в году `today`, а если он позже `today` — в прошлом году (блок не бывает из будущего).
+ * @param today Сегодня (дата прогона): от него считается год даты без года.
+ */
+export function parseBlockDate(v: unknown, today: Date): Date | null {
   if (v instanceof Date) return v
   const m = text(v).replace(/,/g, '.').match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?$/)
   if (!m) return null
-  const y = m[3] ? 2000 + Number(m[3].slice(-2)) : 2026
-  return new Date(Date.UTC(y, Number(m[2]) - 1, Number(m[1])))
+  const at = (year: number) => new Date(Date.UTC(year, Number(m[2]) - 1, Number(m[1])))
+  if (m[3]) {
+    const year = blockYear(m[3])
+    return year === null ? null : at(year)
+  }
+  const date = at(today.getFullYear())
+  return date.getTime() > Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) ? at(today.getFullYear() - 1) : date
 }
 
 /** Сегодня в виде «19.10.26» — дата нового блока. */
@@ -55,17 +92,20 @@ export function todayLabel(now = new Date()): string {
   return `${p(now.getDate())}.${p(now.getMonth() + 1)}.${String(now.getFullYear()).slice(2)}`
 }
 
-/** Глубокая копия стиля. */
-const cloneStyle = <T>(style: T): T => JSON.parse(JSON.stringify(style ?? {})) as T
+/**
+ * Глубокая копия JSON-объекта ExcelJS (стиль, рамка, шрифт, вид листа, значение ячейки): правка копии не задевает
+ * ячейки, которые делят исходный объект. `null` и `undefined` — пустой объект.
+ */
+export const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value ?? {})) as T
 
 /** Меняет стиль ячейки заменой объекта (см. описание модуля). */
 export function setStyle(cell: ExcelJS.Cell, patch: Partial<ExcelJS.Style>): void {
-  cell.style = { ...cloneStyle(cell.style), ...patch } as ExcelJS.Style
+  cell.style = { ...cloneJson(cell.style), ...patch } as ExcelJS.Style
 }
 
 /** Копирует стиль одной ячейки в другую. */
 export function copyStyle(from: ExcelJS.Cell, to: ExcelJS.Cell): void {
-  to.style = cloneStyle(from.style)
+  to.style = cloneJson(from.style)
 }
 
 /** Стороны рамки. */
@@ -127,14 +167,20 @@ export interface MergeRange {
   c2: number
 }
 
-/** «DV6» → [строка, колонка]. */
+/**
+ * «DV6» → [строка, колонка].
+ * @throws {MessageError} `error.cellRef` — адрес не разобран (испорченное объединение в книге).
+ */
 function decodeCell(ref: string): [number, number] {
   const m = /^([A-Z]+)(\d+)$/.exec(ref)
-  if (!m) throw new Error(`адрес ячейки «${ref}» не разобран`)
+  if (!m) throw new MessageError(message('error.cellRef', { ref }))
   return [Number(m[2]), columnNumber(m[1]!)]
 }
 
-/** «DV6:DV9» → диапазон. */
+/**
+ * «DV6:DV9» → диапазон.
+ * @throws {MessageError} `error.cellRef` — адрес не разобран.
+ */
 export function decodeRange(ref: string): MergeRange {
   const [a, b] = ref.split(':')
   const [r1, c1] = decodeCell(a!)

@@ -53,7 +53,7 @@ const FILE_FIELDS = 'id,name,mimeType,md5Checksum,size,version,createdTime,modif
 const quote = (text: string) => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 
 /** Ответ Drive со статусом ошибки → `DriveError`. */
-export function driveError(status: number, body: unknown): DriveError {
+function driveError(status: number, body: unknown): DriveError {
   const error = isRecord(body) && isRecord(body.error) ? body.error : null
   const first = error && Array.isArray(error.errors) && isRecord(error.errors[0]) ? error.errors[0] : null
   const reason = typeof first?.reason === 'string' ? first.reason : typeof error?.status === 'string' ? error.status : undefined
@@ -69,7 +69,7 @@ export function driveError(status: number, body: unknown): DriveError {
  * Предел одного запроса, мс: зависший запрос не держит цикл слежения (Consum в Drive, мост с телефонами) дольше —
  * он кончается ошибкой связи, и следующая проверка пробует снова.
  */
-export const REQUEST_TIMEOUT_MS = 120_000
+const REQUEST_TIMEOUT_MS = 120_000
 
 /** Клиент Drive с токеном доступа. */
 export class DriveClient {

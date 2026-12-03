@@ -9,6 +9,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import ExcelJS from 'exceljs'
 import { parseEngineOptions } from '../src/engine/EngineOptions'
 import { MemorySink } from '../src/engine/RunReport'
@@ -164,4 +165,22 @@ export async function runEngine(dir: string, argv: string[], env: Record<string,
   const sink = new MemorySink()
   const code = await new SyncEngine(parseEngineOptions(argv, { ...env, JSON_OUT: jsonOut, BACKUP_DAYS: '30' }), sink, new Date(), signal).run()
   return { code, text: [...sink.lines, ...sink.warnings].join('\n'), summary: JSON.parse(fs.readFileSync(jsonOut, 'utf8')) as RunSummary }
+}
+
+/** PNG `width`×`height` с прозрачным фоном и непрозрачной полосой посередине. */
+export function png(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+    const out = Buffer.alloc(12 + data.length)
+    out.writeUInt32BE(data.length, 0)
+    body.copy(out, 4)
+    out.writeUInt32BE(zlib.crc32(body), 8 + data.length)
+    return out
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr.set([8, 6, 0, 0, 0], 8)
+  const rows = Buffer.concat(Array.from({ length: height }, (_, y) => Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 4, y === height >> 1 ? 0xff : 0)])))
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
 }

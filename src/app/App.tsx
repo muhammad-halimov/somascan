@@ -11,7 +11,7 @@ import { RunScreen } from '@/features/run/RunScreen'
 import { SettingsScreen } from '@/features/settings/SettingsScreen'
 import { StorageScreen } from '@/features/storage/StorageScreen'
 import type { TabId } from '@/shared/protocol'
-import type { ThemePreference } from '@/shared/settings'
+import { hasLinks, type ThemePreference } from '@/shared/settings'
 import { api, appInfoStore, settingsStore, useSettings, useStore } from './state'
 import './App.css'
 
@@ -48,7 +48,7 @@ export function App() {
   const { t } = useTranslation()
   const settings = useSettings()
   const [selected, setTab] = useState<TabId>('home')
-  const tabs = settings.workplace === 'atelier' ? TABS : TABS.filter((id) => id !== 'links')
+  const tabs = hasLinks(settings.workplace) ? TABS : TABS.filter((id) => id !== 'links')
   // вкладка, которой у рабочего места нет, — «Главная»
   const tab = tabs.includes(selected) ? selected : 'home'
   const dark = useDarkTheme(settings.theme)

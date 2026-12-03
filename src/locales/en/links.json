@@ -55,6 +55,7 @@
     "allLinked": "Everything is linked — nothing to do by hand.",
     "empty": "Nothing here yet.",
     "orphans": "Blocks without elements in Consum ({{n}}): {{list}}",
+    "orphan": "“{{title}}”",
     "pickFor": "Block for {{name}}",
     "auto": "Automatic",
     "newBlock": "＋ Create a new block",

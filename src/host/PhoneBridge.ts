@@ -24,14 +24,14 @@
  */
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { Backups } from '@/engine/FileGuard'
-import { message, type Message } from '@/shared/messages'
-import { ENGINE_EXIT, type BellConfig, type BellEvent, type BridgeState } from '@/shared/protocol'
+import { message, type Message, type MessageCode } from '@/shared/messages'
+import { ENGINE_EXIT, ENGINE_FLAG, type BellConfig, type BellEvent, type BridgeState } from '@/shared/protocol'
+import { DEFAULT_FILE_NAMES, type AppSettings } from '@/shared/settings'
 import type { AppPaths } from './AppPaths'
-import { DriveMirror, parseDriveFolder } from './drive/DriveMirror'
-import { driveMessage, type DriveService } from './drive/DriveService'
+import { deviceLockOwner, DriveMirror, parseDriveFolder } from './drive/DriveMirror'
+import { driveMessage, isOffline, type DriveService } from './drive/DriveService'
 import { exists, fileStamp, openInEditor } from './files'
 import type { Journal } from './Journal'
 import type { SettingsStore } from './SettingsStore'
@@ -41,10 +41,19 @@ import type { SyncService } from './SyncService'
 export const POLL_MS = 15_000
 
 /** Имя копии, если в настройках Google Drive оно пустое. */
-const DEFAULT_NAME = 'Probe otel.xlsx'
+const DEFAULT_NAME = DEFAULT_FILE_NAMES.probe
 
 /** Имя копии с `.xlsx` (как его дополняет мобильное приложение). */
 const xlsxName = (name: string) => (name.toLowerCase().endsWith('.xlsx') ? name : `${name}.xlsx`)
+
+/** Имя копии Probe на Drive: имя Probe места хранения Google Drive или `DEFAULT_NAME`, с `.xlsx`. */
+const copyName = (s: AppSettings) => xlsxName(path.basename(s.files.googleDrive.probe.trim()) || DEFAULT_NAME)
+
+/**
+ * Ошибки, после которых проверка просто повторяется следующей (ни в журнал, ни в состояние): копию сейчас пишет
+ * телефон (блокировка) или её изменили между проверкой и выкладкой.
+ */
+const NEXT_CHECK: readonly MessageCode[] = ['drive.busy', 'drive.conflict']
 
 /** Канал «звонка»: SHA-256 от «id папки/имя таблицы» — так же, как в мобильном приложении (`firestoreBell.ts`). */
 export const bellChannel = (folderId: string, fileName: string) => crypto.createHash('sha256').update(`${folderId}/${fileName}`, 'utf8').digest('hex')
@@ -91,7 +100,7 @@ export class PhoneBridge {
     this.sync = sync
     this.now = now
     // своя копия и свои блокировки: не мешают месту хранения Google Drive
-    this.mirror = new DriveMirror(path.join(paths.data, 'drive-phones'), () => drive.client(), `somasync:${os.hostname()}`)
+    this.mirror = new DriveMirror(path.join(paths.data, 'drive-phones'), () => drive.client(), deviceLockOwner())
     this.stateFile = path.join(paths.data, 'bridge.json')
     this.synced = this.readSynced()
   }
@@ -108,8 +117,7 @@ export class PhoneBridge {
     const { enabled, projectId, apiKey } = s.firestore
     if (!this.active() || !enabled || !projectId || !apiKey) return null
     try {
-      const name = xlsxName(path.basename(s.files.googleDrive.probe.trim()) || DEFAULT_NAME)
-      return { projectId, apiKey, channel: bellChannel(parseDriveFolder(s.googleDrive.folder), name) }
+      return { projectId, apiKey, channel: bellChannel(parseDriveFolder(s.googleDrive.folder), copyName(s)) }
     } catch {
       return null
     }
@@ -143,7 +151,7 @@ export class PhoneBridge {
     const probe = this.settings.files().probe.trim()
     if (!probe || !(await exists(probe))) return
     const folder = s.googleDrive.folder
-    const name = xlsxName(path.basename(s.files.googleDrive.probe.trim()) || DEFAULT_NAME)
+    const name = copyName(s)
     const where = `${folder}|${name}`
     const synced = this.synced?.where === where ? this.synced : null
     try {
@@ -157,9 +165,8 @@ export class PhoneBridge {
       } else if ((await fileStamp(probe)) !== synced.probe) await this.locked(folder, name, () => this.publish(folder, name, probe, where))
       this.problem(null)
     } catch (error) {
-      // телефон пишет копию прямо сейчас или копию изменили между проверкой и выкладкой — следующая проверка
       const msg = driveMessage(error)
-      if (msg.code === 'drive.busy' || msg.code === 'drive.conflict') return
+      if (NEXT_CHECK.includes(msg.code)) return
       this.problem(msg)
     }
   }
@@ -170,7 +177,7 @@ export class PhoneBridge {
       const missing = await this.mirror.pull(folder, [name])
       if (missing.length) return
       const before = (await fileStamp(probe)) ?? ''
-      const { code, summary } = await engine(name, ['--bridge', '--apply', path.join(this.mirror.dir(folder), name), probe])
+      const { code, summary } = await engine(name, [ENGINE_FLAG.bridge, ENGINE_FLAG.apply, path.join(this.mirror.dir(folder), name), probe])
       if (code === ENGINE_EXIT.deferred) {
         const editor = summary?.deferred.some((d) => d.lockFile !== null) ?? false
         this.hold = { copy, probe: before, editor }
@@ -216,13 +223,14 @@ export class PhoneBridge {
 
   /** Что мешает мосту: в состояние окна, в журнал — один раз (без перебоев связи). */
   private problem(msg: Message | null): void {
-    if (msg && msg.code !== this.lastProblem && msg.code !== 'drive.network') this.journal.event('warn', message('bridge.failed', { error: msg }))
+    if (msg && msg.code !== this.lastProblem && !isOffline(msg)) this.journal.event('warn', message('bridge.failed', { error: msg }))
     this.lastProblem = msg?.code ?? null
     if (msg || this.sync.getSnapshot().bridge.problem) this.patch({ problem: msg })
   }
 
+  /** Меняет поля состояния моста (в состоянии прогонов, его видят окно и трей). */
   private patch(patch: Partial<BridgeState>): void {
-    this.sync.patch({ bridge: { ...this.sync.getSnapshot().bridge, ...patch } })
+    this.sync.setBridge(patch)
   }
 
   private readSynced(): Synced | null {

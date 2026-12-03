@@ -1,9 +1,11 @@
 /**
- * Таблица лаборатории. Миграция (`--laborator --migrate`): бюллетень и дата из общей ячейки — в свои колонки,
- * оригинал остаётся рядом как «Laborator Orig.xlsx». Чтение при слежении (`--laborator --read`): копия и последняя
- * запись «Rc decofr.», «Nr.bul.», «Data» с подписью лаборанта, таблица не меняется. Проверка в «Хранилище» находит
- * шапку так же, как движок. Таблица — как настоящая: заголовок с объединениями, шапка в строке 5, «Rc decofr.»
- * и «Rc 28 zile» с колонкой бюллетеня, фильтр и область печати, строка-брак с объединением, ячейки с опечатками.
+ * Таблица лаборатории. Миграция (`--laborator --migrate`): бюллетень и дата из общей ячейки — в свои колонки
+ * («Rc decofr.», «Rc transf.», бюллетень «Rc 28 zile»), оригинал остаётся рядом как «Laborator Orig.xlsx»; таблица,
+ * разделённая прежде без «Rc transf.», делится ещё раз — только она. Чтение при слежении (`--laborator --read`):
+ * копия и последняя запись «Rc decofr.», «Nr.bul.», «Data» с подписью лаборанта, таблица не меняется. Проверка
+ * в «Хранилище» находит шапку так же, как движок. Таблица — как настоящая: заголовок с объединениями, шапка
+ * в строке 5, «Rc decofr.», «Rci transf.» и «Rc transf.» (одинаковые), «Rc 28 zile» с колонкой бюллетеня, фильтр
+ * и область печати, строка-брак с объединением, ячейки с опечатками.
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -11,8 +13,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import ExcelJS from 'exceljs'
+import { dateLabel } from '../src/engine/dates'
 import { findHeader } from '../src/engine/laborator/LabHeader'
-import { dateLabel, LaboratorBook, parseResult } from '../src/engine/laborator/LaboratorBook'
+import { LaboratorBook, parseResult } from '../src/engine/laborator/LaboratorBook'
 import { StorageService } from '../src/host/StorageService'
 import { workbookHead } from '../src/host/workbookHead'
 import { ENGINE_EXIT, runOutcome } from '../src/shared/protocol'
@@ -35,7 +38,7 @@ async function writeLaborator(file: string): Promise<void> {
     cell.border = { left: { style: 'thin' }, right: { style: 'thin' } }
   })
   const rows: Array<Record<string, ExcelJS.CellValue>> = [
-    { A: new Date(Date.UTC(2026, 0, 8)), G: 'C40/50', H: '32.8\n1B/09.01.2026', K: '47.8\n1B/15.01.2026', L: 63.2, M: '1B/05.02.2026', N: 'ME5060' },
+    { A: new Date(Date.UTC(2026, 0, 8)), G: 'C40/50', H: '32.8\n1B/09.01.2026', I: '60.6\n3B/12.01.2026', J: '60.6\n3B/12.01.2026', K: '47.8\n1B/15.01.2026', L: 63.2, M: '1B/05.02.2026', N: 'ME5060' },
     { G: 'C35/45', H: '28\n13.01.2026', L: 56.2, M: '5B/09.02.2026', N: 'ME5060' },
     { G: 'C30/37', H: '37..5\n903B/09.09.2026', M: '891B/020.10.2026', N: 'ME 5060' },
     { G: 'C50/60', F: 'SERIA 32 REBUT', N: 'ME 5060' },
@@ -104,8 +107,8 @@ test('демонстрационная миграция: план и ячейк�
   const before = fs.readFileSync(f.file)
   const r = await migrate(f, false)
   assert.equal(r.code, ENGINE_EXIT.ok)
-  assert.deepEqual(r.summary.split, [{ column: 'Rc decofr.', cells: 3 }, { column: 'Rc 28 zile', cells: 2 }])
-  assert.deepEqual(r.summary.skipped.map((s) => s.element), ['H8', 'O8', 'O10'], 'адреса — как после разделения')
+  assert.deepEqual(r.summary.split, [{ column: 'Rc decofr.', cells: 3 }, { column: 'Rc transf.', cells: 1 }, { column: 'Rc 28 zile', cells: 2 }])
+  assert.deepEqual(r.summary.skipped.map((s) => s.element), ['H8', 'Q8', 'Q10'], 'адреса — как после разделения')
   assert.match(r.text, /не разобрано «37\.\.5 903B\/09\.09\.2026»/)
   assert.match(r.text, /пробный прогон/)
   assert.equal(r.summary.wrote, false)
@@ -131,24 +134,56 @@ test('миграция: бюллетень и дата — в свои коло�
     for (let c = ws.getColumn(from).number; c <= ws.getColumn(to).number; c++) out.push(valueAt(ws, `${ws.getColumn(c).letter}${r}`) ?? null)
     return out
   }
-  assert.deepEqual(row(5, 'H', 'Q'), ['Rc decofr.', 'Nr.bul.', 'Data', 'Rci transf.\nNr.bul./\nData', 'Rc transf.\nNr.bul./\nData', 'Rc livrare\nNr.bul./\nData', 'Rc 28 zile\n\n', 'Nr.bul.', 'Data', 'OBSERVATII\nTIP ADITIV'])
-  assert.deepEqual(row(6, 'H', 'Q'), [32.8, '1B', '09.01.2026', null, null, '47.8\n1B/15.01.2026', 63.2, '1B', '05.02.2026', 'ME5060'], 'Rc livrare не тронута')
+  assert.deepEqual(row(5, 'H', 'S'), ['Rc decofr.', 'Nr.bul.', 'Data', 'Rci transf.\nNr.bul./\nData', 'Rc transf.', 'Nr.bul.', 'Data', 'Rc livrare\nNr.bul./\nData', 'Rc 28 zile\n\n', 'Nr.bul.', 'Data', 'OBSERVATII\nTIP ADITIV'])
+  assert.deepEqual(row(6, 'H', 'S'), [32.8, '1B', '09.01.2026', '60.6\n3B/12.01.2026', 60.6, '3B', '12.01.2026', '47.8\n1B/15.01.2026', 63.2, '1B', '05.02.2026', 'ME5060'], 'Rci transf. и Rc livrare не тронуты')
   assert.deepEqual(row(7, 'H', 'J'), [28, null, '13.01.2026'])
   assert.deepEqual(row(8, 'H', 'J'), ['37..5\n903B/09.09.2026', null, null], 'опечатка — как была')
-  assert.deepEqual(row(8, 'O', 'P'), ['891B/020.10.2026', null])
+  assert.deepEqual(row(8, 'Q', 'R'), ['891B/020.10.2026', null])
   assert.deepEqual(row(10, 'H', 'J'), [31.9, '15B', null])
-  assert.deepEqual(row(10, 'O', 'P'), [60.3, null])
+  assert.deepEqual(row(10, 'Q', 'R'), [60.3, null])
   assert.equal(ws.getCell('H6').numFmt, '0.0')
   assert.equal(ws.getCell('J6').numFmt, 'dd.mm.yyyy')
   assert.ok(ws.getCell('J6').value instanceof Date, 'дата — датой Excel')
+  assert.equal(ws.getCell('L6').numFmt, '0.0')
+  assert.ok(ws.getCell('N6').value instanceof Date, 'дата Rc transf. — датой Excel')
   assert.equal(ws.getCell('I5').border?.left?.style, 'thin', 'новая колонка — со стилем соседней')
 
   const merges = (ws.model as { merges?: string[] }).merges ?? []
-  assert.deepEqual([...merges].sort(), ['A1:C1', 'A4:M4', 'H9:O9', 'M2:O2'])
-  assert.equal(ws.autoFilter, 'A5:Q10')
-  assert.equal(ws.pageSetup.printArea, 'A1:P10')
-  assert.deepEqual((wb.definedNames as unknown as { getRanges(n: string): { ranges: string[] } }).getRanges('_xlnm._FilterDatabase').ranges, ['Sheet1!$A$5:$Q$10'])
-  assert.deepEqual([8, 9, 10, 13, 15, 17].map((c) => ws.getColumn(c).width), [15.5, 14, 14, undefined, 14.5, 5.5])
+  assert.deepEqual([...merges].sort(), ['A1:C1', 'A4:O4', 'H9:Q9', 'O2:Q2'])
+  assert.equal(ws.autoFilter, 'A5:S10')
+  assert.equal(ws.pageSetup.printArea, 'A1:R10')
+  assert.deepEqual((wb.definedNames as unknown as { getRanges(n: string): { ranges: string[] } }).getRanges('_xlnm._FilterDatabase').ranges, ['Sheet1!$A$5:$S$10'])
+  assert.deepEqual([8, 9, 10, 11, 12, 13, 14, 17, 18, 19].map((c) => ws.getColumn(c).width), [15.5, 14, 14, undefined, undefined, 14, 14, 14.5, 14, 5.5])
+})
+
+test('таблица, разделённая прежде без «Rc transf.»: делится только она, оригинал — «Laborator Orig 2.xlsx»', async () => {
+  const f = await workspace()
+  // разделена без «Rc transf.» — как прежней версией (её оригинал — «Laborator Orig.xlsx»)
+  // прежняя версия колонок «transf» не знала: на время её миграции у них другие названия
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.readFile(f.file)
+  wb.getWorksheet('Sheet1')!.getCell('I5').value = 'Rci tr.'
+  wb.getWorksheet('Sheet1')!.getCell('J5').value = 'Rc tr.'
+  await wb.xlsx.writeFile(f.file)
+  assert.equal((await migrate(f)).code, ENGINE_EXIT.ok)
+  const once = await readSheet(f.file)
+  once.ws.getCell('K5').value = 'Rci transf.\nNr.bul./\nData'
+  once.ws.getCell('L5').value = 'Rc transf.\nNr.bul./\nData'
+  await once.wb.xlsx.writeFile(f.file)
+  const before = fs.readFileSync(f.file)
+  const first = fs.readFileSync(f.orig)
+
+  const r = await migrate(f)
+  assert.equal(r.code, ENGINE_EXIT.ok, r.text)
+  assert.deepEqual(r.summary.split, [{ column: 'Rc transf.', cells: 1 }])
+  assert.equal(r.summary.original, 'Laborator Orig 2.xlsx')
+  assert.deepEqual(fs.readFileSync(f.orig), first, 'первый оригинал не тронут')
+  assert.deepEqual(fs.readFileSync(path.join(f.dir, 'Laborator Orig 2.xlsx')), before)
+  const { ws } = await readSheet(f.file)
+  const row = (r: number) => ['H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S'].map((c) => valueAt(ws, `${c}${r}`) ?? null)
+  assert.deepEqual(row(5), ['Rc decofr.', 'Nr.bul.', 'Data', 'Rci transf.\nNr.bul./\nData', 'Rc transf.', 'Nr.bul.', 'Data', 'Rc livrare\nNr.bul./\nData', 'Rc 28 zile\n\n', 'Nr.bul.', 'Data', 'OBSERVATII\nTIP ADITIV'])
+  assert.deepEqual(row(6), [32.8, '1B', '09.01.2026', '60.6\n3B/12.01.2026', 60.6, '3B', '12.01.2026', '47.8\n1B/15.01.2026', 63.2, '1B', '05.02.2026', 'ME5060'])
+  assert.deepEqual(await StorageService.labHeader(fs.readFileSync(f.file)), { row: 5, columns: 'Rc decofr. H–J · Rc transf. L–N' })
 })
 
 test('повторная миграция: таблица уже разделена — ничего не меняется', async () => {
@@ -165,21 +200,25 @@ test('повторная миграция: таблица уже разделе�
   assert.deepEqual(fs.readFileSync(f.orig), orig)
 })
 
-test('«Laborator Orig.xlsx» уже есть или таблица открыта — миграция не выполняется', async () => {
+test('таблица открыта — миграция не выполняется; «Laborator Orig.xlsx» уже есть — оригинал рядом под следующим номером', async () => {
   const f = await workspace()
   const before = fs.readFileSync(f.file)
-  fs.writeFileSync(f.orig, 'прежний оригинал')
-  const exists = await migrate(f)
-  assert.equal(exists.code, ENGINE_EXIT.error)
-  assert.match(exists.text, /«Laborator Orig\.xlsx» уже есть/)
-  assert.equal(fs.readFileSync(f.orig, 'utf8'), 'прежний оригинал')
-  fs.rmSync(f.orig)
   fs.writeFileSync(path.join(f.dir, '~$Laborator.xlsx'), '')
   const open = await migrate(f)
   assert.equal(open.code, ENGINE_EXIT.error)
   assert.match(open.text, /открыт в редакторе/)
   assert.deepEqual(fs.readFileSync(f.file), before)
   assert.ok(!fs.existsSync(f.orig))
+
+  fs.rmSync(path.join(f.dir, '~$Laborator.xlsx'))
+  fs.writeFileSync(f.orig, 'прежний оригинал')
+  fs.writeFileSync(path.join(f.dir, 'Laborator Orig 2.xlsx'), 'и ещё один')
+  const r = await migrate(f)
+  assert.equal(r.code, ENGINE_EXIT.ok, r.text)
+  assert.equal(r.summary.original, 'Laborator Orig 3.xlsx')
+  assert.equal(fs.readFileSync(f.orig, 'utf8'), 'прежний оригинал')
+  assert.equal(fs.readFileSync(path.join(f.dir, 'Laborator Orig 2.xlsx'), 'utf8'), 'и ещё один')
+  assert.deepEqual(fs.readFileSync(path.join(f.dir, 'Laborator Orig 3.xlsx')), before)
 })
 
 test('таблица без шапки «Rc decofr.» — ошибка с причиной', async () => {
@@ -206,21 +245,21 @@ test('откат таблицы лаборатории к копии', async () 
 test('шапка: проверка в «Хранилище» (первые строки XML) находит то же, что движок (ExcelJS)', async () => {
   const f = await workspace()
   const engineHeader = async () => {
-    const { header, decofr, splits } = (await LaboratorBook.open(fs.readFileSync(f.file))).layout()
-    return { header, decofr, splits }
+    const { header, decofr, transf, splits } = (await LaboratorBook.open(fs.readFileSync(f.file))).layout()
+    return { header, decofr, transf, splits }
   }
   const storageHeader = async () => {
-    const { header, decofr, splits } = findHeader(await workbookHead(fs.readFileSync(f.file), 20))
-    return { header, decofr, splits }
+    const { header, decofr, transf, splits } = findHeader(await workbookHead(fs.readFileSync(f.file), 20))
+    return { header, decofr, transf, splits }
   }
-  // прежний вид: делятся «Rc decofr.» и колонка бюллетеня «Rc 28 zile»
+  // прежний вид: делятся «Rc decofr.», «Rc transf.» (вторая из двух одинаковых) и колонка бюллетеня «Rc 28 zile»
   assert.deepEqual(await storageHeader(), await engineHeader())
-  assert.equal((await storageHeader()).splits.length, 2)
+  assert.deepEqual((await storageHeader()).splits.map((s) => s.column), [8, 10, 13])
   assert.deepEqual(await StorageService.labHeader(fs.readFileSync(f.file)), { error: { code: 'check.labNotSplit' } })
   await migrate(f)
   assert.deepEqual(await storageHeader(), await engineHeader())
-  assert.deepEqual(await storageHeader(), { header: 5, decofr: 8, splits: [] })
-  assert.deepEqual(await StorageService.labHeader(fs.readFileSync(f.file)), { row: 5, columns: 'H–J' })
+  assert.deepEqual(await storageHeader(), { header: 5, decofr: 8, transf: 12, splits: [] })
+  assert.deepEqual(await StorageService.labHeader(fs.readFileSync(f.file)), { row: 5, columns: 'Rc decofr. H–J · Rc transf. L–N' })
 })
 
 test('чтение: копия и последняя запись Rc decofr. / Nr.bul. / Data, таблица не меняется', async () => {
@@ -229,14 +268,14 @@ test('чтение: копия и последняя запись Rc decofr. / N
   // ниже — заготовленные строки без результатов (дата и добавка), как в настоящей таблице
   const { wb, ws } = await readSheet(f.file)
   ws.getCell('A12').value = new Date(Date.UTC(2026, 0, 20))
-  ws.getCell('Q12').value = 'ME 5060'
+  ws.getCell('S12').value = 'ME 5060'
   await wb.xlsx.writeFile(f.file)
   const before = fs.readFileSync(f.file)
   const copies = backups(f.dir).length
 
   const r = await read(f)
   assert.equal(r.code, ENGINE_EXIT.ok, r.text)
-  assert.deepEqual(r.summary.lab, { row: 10, cell: 'H10', value: '31.9', bulletin: '15B', date: null, signature: null })
+  assert.deepEqual(r.summary.lab, { row: 10, cell: 'H10', column: 'Rc decofr.', value: '31.9', bulletin: '15B', date: null, signature: null })
   assert.equal(runOutcome(r.summary, r.code), 'read')
   assert.equal(r.summary.wrote, false)
   assert.match(r.text, /Последняя запись — строка 10 \(H10\): Rc decofr\. 31\.9 · Nr\.bul\. 15B · Data —/)
@@ -253,7 +292,7 @@ test('чтение: копия и последняя запись Rc decofr. / N
   const signature = path.join(f.dir, 'laborator-1.png')
   fs.writeFileSync(signature, 'png')
   const again = await read(f, signature)
-  assert.deepEqual(again.summary.lab, { row: 11, cell: 'H11', value: '33.3', bulletin: '1158B', date: '03.11.2026', signature: 'laborator-1.png' })
+  assert.deepEqual(again.summary.lab, { row: 11, cell: 'H11', column: 'Rc decofr.', value: '33.3', bulletin: '1158B', date: '03.11.2026', signature: 'laborator-1.png' })
 })
 
 test('чтение: подпись лаборанта пропала — предупреждение; таблица в прежнем виде — ошибка, но копия есть', async () => {
@@ -277,7 +316,7 @@ test('чтение: в таблице нет ни одной записи — «
   await migrate(f)
   const { wb, ws } = await readSheet(f.file)
   for (let r = 6; r <= 10; r++) for (const c of ['H', 'I', 'J']) ws.getCell(`${c}${r}`).value = null
-  ws.unMergeCells('H9:O9')
+  ws.unMergeCells('H9:Q9')
   await wb.xlsx.writeFile(f.file)
   const r = await read(f)
   assert.equal(r.code, ENGINE_EXIT.ok, r.text)

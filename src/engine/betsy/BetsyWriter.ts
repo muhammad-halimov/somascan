@@ -1,6 +1,7 @@
 /**
- * Запись в рапорт Betsy (кнопка «Запись» у лаборатории): результат «Rc decofr.» элемента рапорта из таблицы
- * лаборатории — в строку 6 рапорта (прочность, дата) с подписью лаборанта.
+ * Запись в рапорт Betsy (кнопка «Запись» у лаборатории): результат элемента рапорта из таблицы лаборатории —
+ * в строку результата рапорта (прочность, дата) с подписью лаборанта. Армированный элемент — «Rc decofr.»
+ * в строку 6, преднапряжённый (фиша «PRECOMPRIMAT») — «Rc transf.» в строку 7 (`BetsyReport.LAB_ROWS`).
  *
  *   sync.mjs --laborator --betsy <Laborator.xlsx> <рапорт.docx>   (подпись — путь в SIGNATURE)
  *
@@ -10,25 +11,27 @@
  * Порядок:
  *   1. Рапорт открыт в Word — запись не выполняется.
  *   2. Копии таблицы лаборатории (`backup/Laborator`, таблица не меняется) и рапорта (`backup/Betsy` рядом с ним).
- *   3. Элемент рапорта («COD ELEMENT», «Serie», «PROIECT NR», «TURNAT LA») и его строка в таблице лаборатории
+ *   3. Элемент и вид рапорта («COD ELEMENT», «Serie», «PROIECT NR», «TURNAT LA») и его строка в таблице лаборатории
  *      (`laborator/LabMatch`: «Data» результата — за 0–3 рабочих дня до «TURNAT LA», выходные не в счёт): нет
- *      такой — ошибка с тем, что искали.
- *   4. Запись под блокировкой (`FileLock`): рапорт сохранили во время прогона — запись не выполняется; новый файл
- *      проверяется до подмены и после неё (прочность, дата, подпись на месте).
+ *      такой — ошибка с тем, что искали. Колонка результата должна быть разделена (миграция), остальные — не важно.
+ *   4. Защищённая запись (`FileGuard.guardedWrite`, открыт ли рапорт — уже проверено в шаге 1): рапорт пишет другой
+ *      прогон или его сохранили во время прогона — запись не выполняется; новый файл проверяется до подмены
+ *      и после неё (`verifySaved`: прочность, дата, подпись на месте).
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { message, MessageError, type Message } from '@/shared/messages'
-import { ENGINE_EXIT } from '@/shared/protocol'
-import { workdaysBefore } from '@/shared/workdays'
+import { ENGINE_EXIT, FISA_KIND_NAMES } from '@/shared/protocol'
 import { throwIfCancelled } from '../Cancel'
-import { columnLetters } from '../Cells'
-import { Backups, EditorLock, FileBusyError, FileLock } from '../FileGuard'
-import { dateLabel, LaboratorBook } from '../laborator/LaboratorBook'
-import { DATE_WINDOW_DAYS, findLabMatches, missingColumns, valueLabel } from '../laborator/LabMatch'
+import { dateLabel, workdaysBefore } from '../dates'
+import { Backups, guardedWriteOrFail, stopMessage, WriteGuard, type BackupFile, type StopCodes } from '../FileGuard'
+import { LAB_SOURCES, type LabSource } from '../laborator/LabHeader'
+import { LaboratorBook } from '../laborator/LaboratorBook'
+import { DATE_WINDOW_DAYS, findLabMatches, missingColumns, valueLabel, type LabMatch, type LabQuery } from '../laborator/LabMatch'
 import type { RunReport } from '../RunReport'
-import { SafeSave } from '../SyncWriter'
-import { BetsyReport, pngSize, type ReportSignature } from './BetsyReport'
+import { SafeSave } from '../SafeSave'
+import { BetsyReport, LAB_ROWS, type ReportFill } from './BetsyReport'
+import { readSignature, type SignatureImage } from './FrameDocument'
 
 /** Параметры записи. */
 export interface BetsyWriteOptions {
@@ -41,6 +44,9 @@ export interface BetsyWriteOptions {
   backupDays: number
   guardOpenFiles: boolean
 }
+
+/** Почему рапорт не пишется: открыт в Word, его пишет другой прогон или его сохранили во время прогона. */
+const STOP_CODES: StopCodes = { open: 'betsy.open', busy: 'betsy.busy', changed: 'betsy.changed' }
 
 /** Запись в рапорт Betsy. */
 export class BetsyWriter {
@@ -66,14 +72,14 @@ export class BetsyWriter {
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) throw new MessageError(message('betsy.notFound', { path: file }))
     report.say('tech.betsyReport', { file })
     // открытый рапорт: Word не увидит записанное, а его сохранение затрёт его
-    const editor = guardOpenFiles ? EditorLock.find(file) : null
-    if (editor) throw new MessageError(message('betsy.open', { file: name }))
+    const editor = guardOpenFiles ? WriteGuard.open(file) : null
+    if (editor) throw new MessageError(stopMessage(editor, STOP_CODES))
     const before = fs.statSync(file)
 
     // копии — до разбора: и неузнанные файлы остаются в бэкапах
-    new Backups(backupDays).save([{ file: lab, kind: 'laborator' }, { file, kind: 'betsy' }], this.stamp)
-    summary.backup = this.stamp
-    report.say('tech.backup', { stamp: this.stamp, files: `--laborator "${lab}" --betsy "${file}"` }, 'ok')
+    const backed: BackupFile[] = [{ file: lab, kind: 'laborator' }, { file, kind: 'betsy' }]
+    new Backups(backupDays).save(backed, this.stamp)
+    report.backedUp(this.stamp, backed)
 
     const doc = await BetsyReport.open(fs.readFileSync(file))
     const { element } = doc
@@ -82,34 +88,22 @@ export class BetsyWriter {
     const none = message('tech.labNone')
     report.say('tech.betsyElement', { code: element.code, serie: element.serie || none, project: element.project || none, cast: element.castText })
 
-    const book = await LaboratorBook.open(fs.readFileSync(lab))
-    const layout = book.layout()
-    if (layout.splits.length) throw new MessageError(message('laborator.notSplit', { file: path.basename(lab) }))
-    const missing = missingColumns(layout)
-    if (missing.length) throw new MessageError(message('betsy.labColumns', { columns: missing.join(', ') }))
-    report.say('tech.labHeader', { sheet: layout.sheet.name, row: layout.header, columns: `${columnLetters(layout.decofr)}–${columnLetters(layout.decofr + 2)}` })
-    const matches = findLabMatches(layout, { code: element.code, serie: element.serie, project: element.project, date: element.cast })
-    const best = matches[0]
-    const from = dateLabel(workdaysBefore(element.cast, DATE_WINDOW_DAYS))
-    if (!best) throw new MessageError(message('betsy.noLabEntry', { code: element.code, from, to: dateLabel(element.cast) }))
-    const value = valueLabel(best.value)
-    const date = dateLabel(best.date, '/')
-    report.say('tech.betsyMatch', { row: best.row, cell: best.cell, value, bulletin: best.bulletin, date: dateLabel(best.date) }, 'ok')
-    if (matches.length > 1) report.say('tech.betsyOthers', { n: matches.length - 1, rows: matches.slice(1).map((m) => m.row).join(', ') })
-    if (element.serie && !best.serie) report.warning(message('betsy.serieNotFound', { serie: element.serie, row: best.row }))
+    // армированный — прочность при распалубке («Rc decofr.»), преднапряжённый — при передаче («Rc transf.»)
+    const { row, source } = LAB_ROWS[doc.kind]
+    const title = LAB_SOURCES[source]
+    report.say('tech.betsyKind', { kind: FISA_KIND_NAMES[doc.kind], row, column: title })
+    const matches = await this.matchLabEntry(source, { code: element.code, serie: element.serie, project: element.project, date: element.cast })
+    const best = matches[0]!
 
-    const sign = this.signature(signature)
-    await doc.fill({ value, date, signature: sign })
+    const fill: ReportFill = { value: valueLabel(best.value), date: dateLabel(best.date, '/'), signature: this.signature(signature) }
+    await doc.fill(fill)
     const bytes = await doc.toBytes()
     throwIfCancelled(this.signal)
-    await this.save(file, bytes, before)
+    // новый файл сначала проверяется: открывается как рапорт
+    const check = async (tmp: string) => BetsyReport.open(fs.readFileSync(tmp))
+    await guardedWriteOrFail([{ file, before }], { guardOpenFiles: false, note: (n) => report.note(n) }, STOP_CODES, () => SafeSave.bytes(file, bytes, check))
 
-    // проверка после записи: рапорт читается, в строке 6 — записанное
-    const saved = await BetsyReport.open(fs.readFileSync(file))
-    const problems: Message[] = []
-    if (saved.lab.value !== value) problems.push(message('betsy.verifyValue', { want: value, got: saved.lab.value ?? '—' }))
-    if (saved.lab.date !== date) problems.push(message('betsy.verifyDate', { want: date, got: saved.lab.date || '—' }))
-    if (sign && !saved.lab.signed) problems.push(message('betsy.verifySignature'))
+    const problems = await this.verifySaved(file, row, fill)
     summary.problems = problems
     summary.verified = problems.length === 0
     summary.wrote = true
@@ -118,55 +112,74 @@ export class BetsyWriter {
       element: element.code,
       serie: element.serie,
       cast: element.castText,
+      reportRow: row,
+      column: title,
       row: best.row,
-      value,
+      value: fill.value,
       bulletin: best.bulletin,
       date: dateLabel(best.date),
-      signature: sign ? path.basename(signature) : null,
+      signature: fill.signature ? path.basename(signature) : null,
       others: matches.length - 1,
     }
-    report.say('tech.betsySaved', { file: name, value, date }, 'ok')
+    report.say('tech.betsySaved', { file: name, row, column: title, value: fill.value, date: fill.date }, 'ok')
     return ENGINE_EXIT.ok
   }
 
+  /**
+   * Строка элемента рапорта в таблице лаборатории (`findLabMatches`): колонка результата `source` есть и разделена,
+   * колонки элемента есть. Что нашлось — в журнал.
+   * @returns Подходящие строки, лучшая первой (хоть одна).
+   * @throws {MessageError} Колонок нет, колонка не разделена или подходящей строки нет (с тем, что искали).
+   */
+  private async matchLabEntry(source: LabSource, query: LabQuery): Promise<LabMatch[]> {
+    const { lab } = this.options
+    const { report } = this
+    const title = LAB_SOURCES[source]
+    const book = await LaboratorBook.open(fs.readFileSync(lab))
+    const layout = book.layout()
+    if (!layout[source]) throw new MessageError(message('betsy.labColumns', { columns: title }))
+    const missing = missingColumns(layout)
+    if (missing.length) throw new MessageError(message('betsy.labColumns', { columns: missing.join(', ') }))
+    const columns = LaboratorBook.splitResult(layout, source, lab, report)
+    const matches = findLabMatches(layout, query, columns.value)
+    const best = matches[0]
+    if (!best) {
+      const from = dateLabel(workdaysBefore(query.date, DATE_WINDOW_DAYS))
+      throw new MessageError(message('betsy.noLabEntry', { code: query.code, column: title, from, to: dateLabel(query.date) }))
+    }
+    report.say('tech.betsyMatch', { row: best.row, cell: best.cell, column: title, value: valueLabel(best.value), bulletin: best.bulletin, date: dateLabel(best.date) }, 'ok')
+    if (matches.length > 1) report.say('tech.betsyOthers', { n: matches.length - 1, rows: matches.slice(1).map((m) => m.row).join(', ') })
+    if (query.serie && !best.serie) report.warning(message('betsy.serieNotFound', { serie: query.serie, row: best.row }))
+    return matches
+  }
+
   /** Подпись лаборанта: PNG из настроек; не выбрана или не читается — рапорт пишется без неё (предупреждение). */
-  private signature(file: string): ReportSignature | null {
+  private signature(file: string): SignatureImage | null {
     const { report } = this
     if (!file) {
       report.warning(message('betsy.noSignature'))
       report.say('tech.labNoSignature')
       return null
     }
-    const png = fs.existsSync(file) ? new Uint8Array(fs.readFileSync(file)) : null
-    const size = png && pngSize(png)
-    if (!png || !size) {
+    const image = readSignature(file)
+    if (!image) {
       report.warning(message('laborator.signatureMissing'))
       return null
     }
     report.say('tech.labSignature', { file: path.basename(file) })
-    return { png, ...size }
+    return image
   }
 
   /**
-   * Подменяет рапорт новым под блокировкой: рапорт сохранили во время прогона — запись не выполняется; новый файл
-   * сначала проверяется (открывается как рапорт).
+   * Проверка после записи: рапорт читается, в строке результата — записанное.
+   * @returns Расхождения (пусто — всё на месте).
    */
-  private async save(file: string, bytes: Uint8Array, before: fs.Stats): Promise<void> {
-    const name = path.basename(file)
-    const lock = new FileLock(file)
-    try {
-      lock.acquire()
-    } catch (error) {
-      if (!(error instanceof FileBusyError)) throw error
-      throw new MessageError(message('betsy.busy', { reason: error.msg }))
-    }
-    try {
-      for (const n of lock.notes) this.report.note(n)
-      const now = fs.statSync(file)
-      if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) throw new MessageError(message('betsy.changed', { file: name }))
-      await SafeSave.bytes(file, bytes, async (tmp) => BetsyReport.open(fs.readFileSync(tmp)))
-    } finally {
-      lock.release()
-    }
+  private async verifySaved(file: string, row: number, fill: ReportFill): Promise<Message[]> {
+    const saved = await BetsyReport.open(fs.readFileSync(file))
+    const problems: Message[] = []
+    if (saved.lab.value !== fill.value) problems.push(message('betsy.verifyValue', { row, want: fill.value, got: saved.lab.value ?? '—' }))
+    if (saved.lab.date !== fill.date) problems.push(message('betsy.verifyDate', { row, want: fill.date, got: saved.lab.date || '—' }))
+    if (fill.signature && !saved.lab.signed) problems.push(message('betsy.verifySignature', { row }))
+    return problems
   }
 }
