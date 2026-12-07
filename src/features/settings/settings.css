@@ -3,25 +3,38 @@
 .app-version { margin: 0; color: var(--text); font-size: 13px; }
 
 /*
- * Подпись лаборанта: превью — небольшой белый «лист» в светлую клетку в любой теме (тёмная подпись не сливается
- * с тёмным окном, клетка показывает прозрачный фон). Изображение вписывается в лист целиком (`contain`);
- * без подписи — пунктирная рамка.
+ * Подпись: превью — небольшой белый «лист» в светлую клетку в любой теме (`--paper-sheet`: тёмная подпись
+ * не сливается с тёмным окном, клетка показывает прозрачный фон). Изображение вписывается в лист целиком
+ * (`contain`); щелчок открывает его на всё окно. Без подписи — пунктирная рамка.
  */
 .signature-preview {
   position: relative;
   display: grid;
   width: 100%;
-  height: 140px;
+  height: 88px;
   box-sizing: border-box;
   place-items: center;
   overflow: hidden;
-  background-color: #fff;
-  background-image: conic-gradient(#e8eaed 25%, transparent 0 50%, #e8eaed 0 75%, transparent 0);
-  background-size: 16px 16px;
+  padding: 0;
+  background: var(--paper-sheet);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   box-shadow: 0 1px 2px rgb(0 0 0 / .08);
 }
-.signature-preview img { position: absolute; inset: 12px; width: calc(100% - 24px); height: calc(100% - 24px); object-fit: contain; }
-.signature-preview.is-empty { color: var(--text); background: var(--field-bg); border: 1px dashed var(--field-line); box-shadow: none; font-size: 13px; }
+button.signature-preview { cursor: zoom-in; transition: box-shadow 120ms ease; }
+button.signature-preview:hover { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+button.signature-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.signature-preview img { position: absolute; inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); object-fit: contain; }
+.signature-preview.is-empty { padding: 0 8px; color: var(--text); background: var(--field-bg); border: 1px dashed var(--field-line); box-shadow: none; font-size: 13px; text-align: center; }
 .signature-status { min-height: 4px; }
+/*
+ * Подписи рабочего места — в ряд поровну (у контроля качества три): название слева и значки «Заменить» и «Убрать»
+ * у правого края — оба отступив на 8px от краёв превью (за скругление углов), под ними превью.
+ */
+.signature-grid { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
+.signature-pane { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.signature-head { display: flex; min-height: 30px; align-items: center; justify-content: space-between; gap: 4px; }
+.signature-owner { min-width: 0; padding-left: 8px; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.signature-actions { display: flex; flex: 0 0 auto; padding-right: 8px; }
+.signature-actions .icon-btn { width: 30px; height: 30px; }
+.signature-actions .icon-btn svg { width: 18px; height: 18px; }

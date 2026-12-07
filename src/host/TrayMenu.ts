@@ -6,7 +6,7 @@ import path from 'node:path'
 import { app, Menu, nativeImage, shell, Tray, type MenuItemConstructorOptions, type NativeImage } from 'electron'
 import { message, runHeadline, triggerMessage, type MessageCode } from '@/shared/messages'
 import { APP_NAME, isCancellable, type JournalEntry } from '@/shared/protocol'
-import { canWriteBetsy, LOCALES } from '@/shared/settings'
+import { canWriteBetsy, isAtelier, LOCALES, usesBetsy } from '@/shared/settings'
 import type { AppPaths } from './AppPaths'
 import type { Journal } from './Journal'
 import type { MainWindow } from './MainWindow'
@@ -126,7 +126,8 @@ export class TrayMenu {
     if (run.status === 'stopping') return this.t('tray.stopping')
     if (run.busy) return this.t('tray.busy', { what: this.settings.text(triggerMessage(run.busy)) })
     const { write, workplace } = this.settings.getSnapshot()
-    if (run.status === 'watching') return this.t(workplace === 'calitate' ? 'tray.watchingBetsy' : workplace === 'laborator' ? 'tray.watchingLab' : write ? 'tray.watchingWrite' : 'tray.watchingDry')
+    // у цеха — слежение за Consum (с записью или без), у контроля качества — просмотр Betsy
+    if (run.status === 'watching') return this.t(usesBetsy(workplace) ? 'tray.watchingBetsy' : write ? 'tray.watchingWrite' : 'tray.watchingDry')
     return this.t('tray.idle')
   }
 
@@ -145,9 +146,9 @@ export class TrayMenu {
     const { language, workplace, write } = this.settings.getSnapshot()
     const locale = LOCALES[language]
     // как на «Главной»: режим записи — только у цеха, «Запись» — у рабочих мест, где она есть
-    const atelier = workplace === 'atelier'
-    // идёт «Запись» — пункт её отменяет
-    const writing = isCancellable(run.busy)
+    const atelier = isAtelier(workplace)
+    // идёт «Запись» или ждёт очереди — пункт её отменяет; идёт другой прогон — «Запись» встаёт в очередь
+    const writing = isCancellable(run.busy) || !!run.queued
     const recent = this.journal.entries.slice(-RECENT_ENTRIES).reverse()
     const hhmm = (t: number) => new Date(t).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     const template: MenuItemConstructorOptions[] = [
@@ -158,7 +159,7 @@ export class TrayMenu {
       { label: on || stopping ? this.t('tray.stop') : this.t('tray.start'), enabled: !stopping, click: () => (on ? this.actions.stop() : this.actions.start()) },
       writing
         ? { label: this.t(run.cancelling ? 'tray.cancellingWrite' : 'tray.cancelWrite'), enabled: !run.cancelling, click: () => this.actions.cancelWrite() }
-        : { label: this.t('tray.betsyWrite'), enabled: canWriteBetsy(workplace) && !run.busy, click: () => this.actions.write() },
+        : { label: this.t('tray.betsyWrite'), enabled: canWriteBetsy(workplace), click: () => this.actions.write() },
       ...(atelier ? [{ label: this.t('tray.write'), type: 'checkbox' as const, checked: write, enabled: !on && !stopping, click: (item: Electron.MenuItem) => this.settings.update({ write: item.checked }) }] : []),
       { type: 'separator' },
       { label: this.t('tray.journal'), enabled: false },

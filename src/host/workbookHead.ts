@@ -1,13 +1,15 @@
 /**
  * Листы книги и первые строки листов — без разбора всей книги: листы — из `xl/workbook.xml` (`visibleSheets`),
  * из XML листа берутся строки до `rows`, тексты — из общих строк книги (`xl/sharedStrings.xml`). Главному процессу
- * так хватает миллисекунд даже на большую таблицу (ExcelJS разбирал бы её целиком и останавливал окно).
+ * так хватает миллисекунд даже на большую таблицу (ExcelJS разбирал бы её целиком и останавливал окно). Таблица
+ * лаборатории бывает и .xls (Excel 97–2003) — её первые строки читает `engine/XlsReader` (`tableHead`).
  *
  * Нужно проверке структуры таблицы на вкладке «Хранилище»: листы сверяются с тем, что читает программа, шапку
  * по первым строкам находит та же функция, что и у движка (`engine/laborator/LabHeader`).
  */
 import JSZip from 'jszip'
-import type { SheetHead } from '@/engine/laborator/LabHeader'
+import { headRows, type SheetHead } from '@/engine/laborator/LabHeader'
+import { isXls, readXls } from '@/engine/XlsReader'
 import { unescapeXml as unescape, xmlAttr as attr } from '@/engine/xml'
 
 /** Текст строки с форматированием: все `<t>`, кроме фонетических подсказок (`<rPh>`). */
@@ -60,6 +62,12 @@ export async function workbookHead(bytes: Uint8Array, rows: number): Promise<She
   const targets = new Map([...rels.matchAll(/<Relationship\b[^>]*>/g)].map((m) => [attr(m[0], 'Id') ?? '', attr(m[0], 'Target') ?? '']))
   const sheets = sheetsOf(workbook).map(({ name, rid }) => ({ name, target: targets.get(rid) ?? '' }))
   return Promise.all(sheets.map(async ({ name, target }) => ({ name, rows: target ? sheetHead(await read(partPath(target)), strings, rows) : new Map() })))
+}
+
+/** Первые `rows` строк каждого листа книги .xlsx (`workbookHead`) или .xls (`readXls`) — по первым байтам файла. */
+export async function tableHead(bytes: Uint8Array, rows: number): Promise<SheetHead[]> {
+  if (!isXls(bytes)) return workbookHead(bytes, rows)
+  return readXls(bytes, rows).map((sheet) => ({ name: sheet.name, rows: headRows(sheet.rows, rows) }))
 }
 
 /** Первые `limit` строк XML листа: строка → колонка → текст. */

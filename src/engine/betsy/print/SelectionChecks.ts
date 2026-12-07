@@ -14,6 +14,7 @@
  * Названия отчётов и колонок — в `BetsySpec` (`REPORTS`, `REPORT_COLUMNS`).
  */
 import { message, type Message } from '@/shared/messages'
+import { rangeText } from '@/shared/ranges'
 import type { FisaKind } from '@/shared/protocol'
 import { REPORT_COLUMNS, REPORTS } from './BetsySpec'
 import type { CellState } from './BoardColors'
@@ -24,7 +25,10 @@ export type { FisaKind } from '@/shared/protocol'
 export interface BoardSelection {
   /** Выделенные ячейки: текст ячейки и состояние по цвету. */
   selected: ReadonlyArray<{ name: string; state: CellState }>
-  /** Ячеек, перекрытых другими окнами (их цвет не виден). */
+  /**
+   * Ячеек, перекрытых другими окнами (их цвет не виден), среди которых могут быть выделенные: когда все выделенные
+   * (`Pcs`) найдены, перекрытые — не выделенные, и здесь 0.
+   */
   covered: number
 }
 
@@ -139,8 +143,9 @@ export function checkSelection(facts: SelectionFacts): SelectionVerdict {
   const series = serials.map((s) => s.serie).sort((a, b) => a - b)
   const batches = [...new Set(serials.map((s) => s.batch))].sort((a, b) => a - b)
   check(serials.length === po.length, message('betsyPrint.check.srRead', { read: serials.length, rows: po.length }))
-  check(new Set(series).size === series.length, message('betsyPrint.check.srUnique', { series: list(series) }))
-  check(consecutive(series), message('betsyPrint.check.srConsecutive', { series: list(series) }))
+  // серии коротко — диапазонами: «968–1035», а не 68 чисел
+  check(new Set(series).size === series.length, message('betsyPrint.check.srUnique', { series: rangeText(series) || '—' }))
+  check(consecutive(series), message('betsyPrint.check.srConsecutive', { series: rangeText(series) || '—' }))
   check(batches.length === 1, message('betsyPrint.check.srBatch', { batches: list(batches) }))
 
   const toron = Number(columnValues(ro, REPORT_COLUMNS.toron)[0] ?? 0)

@@ -1,17 +1,16 @@
 /**
- * Вкладка «Расширенные»: таймер, правила (только у цеха), подпись рабочего места (инженер-координатор цеха, лаборант,
- * контролёр качества), резервные копии (как в мобильном приложении), действия (разовые прогоны, миграция, откат,
- * переключатели), система (язык, тема, автозапуск, трей) и «О приложении» с версией в конце.
- * У лаборатории и контроля качества нет правил выбора плавки, подключения новых проектов и ручных привязок — это
- * настройки цеха; миграция есть у цеха (ID) и лаборатории (бюллетень и дата в свои колонки). Лаборатория таблицу
- * только читает: разовый прогон — «Прочитать таблицу», записи нет; у контроля качества разовых прогонов пока нет.
- * В подписях вместо Consum, Sarjele и Probe — таблица рабочего места (перевод с контекстом рабочего места:
- * `_laborator`, `_calitate`).
+ * Вкладка «Расширенные»: таймер, правила (только у цеха), подписи (только у контроля качества: технолога, лаборанта
+ * и цеха — `WORKPLACE_SIGNATURES`), резервные копии (как в мобильном приложении), действия (разовые прогоны, миграция,
+ * откат, переключатели), система (язык, тема, автозапуск, трей) и «О приложении» с версией в конце.
+ * У контроля качества нет правил выбора плавки, миграции ID, подключения новых проектов и ручных привязок — это
+ * настройки цеха. Таблицу лаборатории программа только читает, как есть: разовый прогон — «Прочитать таблицу».
+ * В текстах вместо Consum, Sarjele и Probe — таблица рабочего места (перевод с контекстом рабочего места: `_calitate`).
  */
 import { useEffect, useState, type ComponentType } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CalendarIcon, ClockIcon, FactoryIcon, FileIcon, FlagGB, FlagRO, FlagRU, FlagTJ, ImageIcon, InfoIcon, LinkIcon, ListIcon, MonitorIcon, MoonIcon, PlayIcon, RefreshIcon, ResetIcon, SignatureIcon, SunIcon, TableIcon, TrashIcon, WrenchIcon } from '@/components/icons/Icons'
-import { Button } from '@/components/ui/Button'
+import { CalendarIcon, ClockIcon, FactoryIcon, FileIcon, FlagGB, FlagRO, FlagRU, FlagTJ, InfoIcon, LinkIcon, ListIcon, MonitorIcon, MoonIcon, PlayIcon, RefreshIcon, ResetIcon, SignatureIcon, SunIcon, TableIcon, TrashIcon, WrenchIcon } from '@/components/icons/Icons'
+import { IconButton } from '@/components/ui/Button'
+import { ImageViewer } from '@/components/ui/ImageViewer'
 import { FormSection, Notice, StatusBadge } from '@/components/ui/Layout'
 import { List, ListItem, LockedSwitchItem, Switch } from '@/components/ui/List'
 import { Tabs } from '@/components/ui/Tabs'
@@ -20,7 +19,7 @@ import { api, appInfoStore, runStore, settingsStore, useSettings, useStore } fro
 import { isBeforeRestore, stampTime } from '@/shared/backups'
 import type { Message } from '@/shared/messages'
 import type { ActionName, SignatureImage } from '@/shared/protocol'
-import { hasTables, isAtelier, LANGUAGES, type AppSettings, type Language, type Workplace } from '@/shared/settings'
+import { isAtelier, LANGUAGES, WORKPLACE_SIGNATURES, type AppSettings, type Language, type Signature } from '@/shared/settings'
 import './settings.css'
 
 /** Интервалы проверки и паузы после изменения, с (до 10 с). */
@@ -46,7 +45,7 @@ export function SettingsScreen({ goHome }: { goHome: () => void }) {
     <>
       <TimerSection settings={settings} />
       {atelier && <RulesSection settings={settings} />}
-      <SignatureSection settings={settings} place={settings.workplace} />
+      <SignaturesSection settings={settings} />
       <BackupsSection settings={settings} />
       <ActionsSection settings={settings} busy={!!run.busy} goHome={goHome} />
       <SystemSection settings={settings} />
@@ -55,7 +54,7 @@ export function SettingsScreen({ goHome }: { goHome: () => void }) {
   )
 }
 
-/** Интервал проверки Consum и пауза после изменения файла (без таблиц — только интервал). */
+/** Интервал проверки и, у цеха, пауза после изменения Consum (у контроля качества — только интервал просмотра Betsy). */
 function TimerSection({ settings }: { settings: AppSettings }) {
   const { t } = useTranslation('settings')
   const seconds = (values: number[]) => values.map((s) => ({ value: s, label: t('timer.seconds', { n: s }), icon: <ClockIcon /> }))
@@ -63,7 +62,7 @@ function TimerSection({ settings }: { settings: AppSettings }) {
     <FormSection title={t('timer.title')} icon={<RefreshIcon />} hint={t('timer.hint', { context: settings.workplace })}>
       <span className="form-section-hint">{t('timer.interval')}</span>
       <Tabs label={t('timer.interval')} value={settings.intervalSec} options={seconds(INTERVALS)} onChange={(intervalSec) => settingsStore.update({ intervalSec })} />
-      {hasTables(settings.workplace) && (
+      {isAtelier(settings.workplace) && (
         <>
           <span className="form-section-hint">{t('timer.settle')}</span>
           <Tabs label={t('timer.settle')} value={settings.settleSec} options={seconds(SETTLES)} onChange={(settleSec) => settingsStore.update({ settleSec })} />
@@ -93,32 +92,53 @@ function RulesSection({ settings }: { settings: AppSettings }) {
 }
 
 /**
- * Подпись рабочего места (инженер-координатор цеха, лаборант, контролёр качества — заголовок по рабочему месту): изображение
- * с прозрачным фоном (хранится в папке данных программы, `host/SignatureService`) и превью. Превью — на белом листе
- * в клетку в любой теме: тёмная подпись не сливается с тёмным окном, а клетка показывает, где фон прозрачный.
- * «Убрать» — в заголовке, с подтверждением.
+ * Подписи рабочего места (`WORKPLACE_SIGNATURES`) в одном блоке, в ряд поровну: у контроля качества — технолога,
+ * лаборанта и цеха (все идут в фишу). У цеха подписей нет — блока нет.
  */
-function SignatureSection({ settings, place }: { settings: AppSettings; place: Workplace }) {
+function SignaturesSection({ settings }: { settings: AppSettings }) {
+  const { t } = useTranslation('settings')
+  const owners = WORKPLACE_SIGNATURES[settings.workplace]
+  if (owners.length === 0) return null
+  return (
+    <FormSection title={t('signature.title')} icon={<SignatureIcon />} hint={t('signature.hint')}>
+      <div className="signature-grid">
+        {owners.map((owner) => (
+          <SignaturePane key={owner} owner={owner} file={settings.signatures[owner]} />
+        ))}
+      </div>
+    </FormSection>
+  )
+}
+
+/**
+ * Одна подпись: чья, справа от названия — значки «Выбрать» (или «Заменить», круговые стрелки) и «Убрать»
+ * (с подтверждением; без подписи — недоступен), под ними превью. Названия значков — во всплывающих подсказках.
+ * Изображение с прозрачным фоном хранится в папке данных программы (`host/SignatureService`). Превью — на белом
+ * листе в клетку в любой теме (`--paper-sheet`): тёмная подпись не сливается с тёмным окном, а клетка показывает,
+ * где фон прозрачный. Щелчок по превью открывает подпись на всё окно (`ImageViewer`, как просмотр фото мобильного
+ * приложения).
+ */
+function SignaturePane({ owner, file }: { owner: Signature; file: string }) {
   const { t } = useTranslation('settings')
   const format = useMessages()
-  const file = settings.signatures[place]
   const [image, setImage] = useState<SignatureImage | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Message | null>(null)
+  const [viewing, setViewing] = useState(false)
   // путь меняется при каждой замене — превью перечитывается
   useEffect(() => {
     let live = true
     if (!file) setImage(null)
-    else void api.signature(place).then((img) => live && setImage(img))
+    else void api.signature(owner).then((img) => live && setImage(img))
     return () => {
       live = false
     }
-  }, [file, place])
+  }, [file, owner])
   const pick = async () => {
     setBusy(true)
     setError(null)
     try {
-      const r = await api.pickSignature(place)
+      const r = await api.pickSignature(owner)
       if (r && !r.ok && r.error) setError(r.error)
     } finally {
       setBusy(false)
@@ -128,27 +148,35 @@ function SignatureSection({ settings, place }: { settings: AppSettings; place: W
     const ok = await api.confirm({ title: t('signature.removeTitle'), message: t('signature.removeMessage'), ok: t('signature.remove'), cancel: t('actions.cancel') })
     if (!ok) return
     setError(null)
-    await api.removeSignature(place)
+    await api.removeSignature(owner)
   }
+  const name = t(`signature.owner.${owner}`)
+  const title = `${t('signature.alt')}: ${name}`
   return (
-    <FormSection
-      title={t('signature.title', { context: place })}
-      icon={<SignatureIcon />}
-      hint={t('signature.hint')}
-      action={file ? <Button variant="text" icon={<TrashIcon />} aria-label={t('signature.removeLabel')} onClick={() => void remove()}>{t('signature.remove')}</Button> : undefined}
-    >
-      <div className={`signature-preview${image ? '' : ' is-empty'}`}>
-        {image ? <img src={image.dataUrl} alt={t('signature.alt')} /> : <span>{t('signature.empty')}</span>}
+    <div className="signature-pane">
+      <div className="signature-head">
+        <span className="signature-owner">{name}</span>
+        <div className="signature-actions">
+          <IconButton icon={<RefreshIcon />} label={`${file ? t('signature.replace') : t('signature.pick')}: ${name}`} busy={busy} onClick={() => void pick()} />
+          <IconButton icon={<TrashIcon />} tone="danger" label={`${t('signature.removeLabel')}: ${name}`} disabled={!file} onClick={() => void remove()} />
+        </div>
       </div>
-      <Button variant="tonal" icon={<ImageIcon />} busy={busy} onClick={() => void pick()}>
-        {file ? t('signature.replace') : t('signature.pick')}
-      </Button>
+      {image ? (
+        <button type="button" className="signature-preview" aria-label={`${t('signature.open')}: ${name}`} title={t('signature.open')} onClick={() => setViewing(true)}>
+          <img src={image.dataUrl} alt="" />
+        </button>
+      ) : (
+        <div className="signature-preview is-empty">
+          <span>{t('signature.empty')}</span>
+        </div>
+      )}
       {error && (
         <div className="signature-status" role="status">
           <StatusBadge tone="danger">{format(error)}</StatusBadge>
         </div>
       )}
-    </FormSection>
+      {viewing && image && <ImageViewer src={image.dataUrl} title={title} naturalSize={image} paper onClosed={() => setViewing(false)} />}
+    </div>
   )
 }
 
@@ -168,7 +196,7 @@ function BackupsSection({ settings }: { settings: AppSettings }) {
   )
 }
 
-/** Разовые прогоны, миграция ID, запись в открытые файлы, новые проекты, ручные привязки, откат из бэкапа. */
+/** Разовые прогоны, миграция ID (у цеха), запись в открытые файлы, новые проекты, ручные привязки, откат из бэкапа. */
 function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; busy: boolean; goHome: () => void }) {
   const { t } = useTranslation('settings')
   const { dateTime } = useLocale()
@@ -176,14 +204,12 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
   const [guardLocked, setGuardLocked] = useState(true)
   const context = settings.workplace
   const atelier = isAtelier(context)
-  // у контроля качества таблиц нет: ни миграции, ни защиты открытых таблиц, ни отката
-  const tables = hasTables(context)
 
   const act = async (name: ActionName) => {
     if (name === 'write' || name === 'migrate-write') {
       const ok = await api.confirm({
         title: t('actions.confirmWriteTitle'),
-        message: name === 'write' ? t('actions.confirmWrite') : t('actions.confirmMigrate', { context }),
+        message: name === 'write' ? t('actions.confirmWrite') : t('actions.confirmMigrate'),
         ok: t('actions.confirmWriteOk'),
         cancel: t('actions.cancel'),
       })
@@ -205,26 +231,25 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
       <List label={t('actions.title')}>
         <ListItem leading={<PlayIcon />} primary={t('actions.plan', { context })} secondary={t('actions.planHint', { context })} onClick={() => void act('plan')} disabled={busy} />
         {atelier && <ListItem leading={<PlayIcon />} primary={t('actions.write')} secondary={t('actions.writeHint')} onClick={() => void act('write')} disabled={busy} />}
-        {tables && (
+        {/* миграция ID — у цеха; таблицу лаборатории программа читает как есть */}
+        {atelier && (
           <>
-            <ListItem leading={<TableIcon />} primary={t('actions.migratePlan')} secondary={t('actions.migratePlanHint', { context })} onClick={() => void act('migrate-plan')} disabled={busy} />
-            <ListItem leading={<TableIcon />} primary={t('actions.migrateWrite')} secondary={t('actions.migrateWriteHint', { context })} onClick={() => void act('migrate-write')} disabled={busy} />
+            <ListItem leading={<TableIcon />} primary={t('actions.migratePlan')} secondary={t('actions.migratePlanHint')} onClick={() => void act('migrate-plan')} disabled={busy} />
+            <ListItem leading={<TableIcon />} primary={t('actions.migrateWrite')} secondary={t('actions.migrateWriteHint')} onClick={() => void act('migrate-write')} disabled={busy} />
           </>
         )}
-        {/* переключатель за замком (замок закрывается снова при уходе с вкладки); без таблиц писать не во что */}
-        {tables && (
-          <LockedSwitchItem
-            leading={<FileIcon />}
-            primary={t('actions.guard')}
-            secondary={t('actions.guardHint', { context })}
-            on={settings.guardOpenFiles}
-            onToggle={() => settingsStore.update({ guardOpenFiles: !settings.guardOpenFiles })}
-            locked={guardLocked}
-            onLockToggle={() => setGuardLocked(!guardLocked)}
-            unlockLabel={t('actions.guardUnlock')}
-            lockLabel={t('actions.guardLock')}
-          />
-        )}
+        {/* переключатель за замком (замок закрывается снова при уходе с вкладки) */}
+        <LockedSwitchItem
+          leading={<FileIcon />}
+          primary={t('actions.guard')}
+          secondary={t('actions.guardHint', { context })}
+          on={settings.guardOpenFiles}
+          onToggle={() => settingsStore.update({ guardOpenFiles: !settings.guardOpenFiles })}
+          locked={guardLocked}
+          onLockToggle={() => setGuardLocked(!guardLocked)}
+          unlockLabel={t('actions.guardUnlock')}
+          lockLabel={t('actions.guardLock')}
+        />
         {atelier && (
           <>
             <ListItem
@@ -239,7 +264,7 @@ function ActionsSection({ settings, busy, goHome }: { settings: AppSettings; bus
             <ListItem leading={<LinkIcon />} primary={t('actions.links')} secondary={t('actions.linksHint')} onClick={() => void api.open('links')} />
           </>
         )}
-        {tables && <ListItem leading={<ResetIcon />} primary={t('actions.restore')} secondary={backups ? t('actions.restoreOpen') : t('actions.restoreHint')} expanded={!!backups} onClick={() => void (async () => setBackups(backups ? null : await api.backups()))()} disabled={busy} />}
+        <ListItem leading={<ResetIcon />} primary={t('actions.restore')} secondary={backups ? t('actions.restoreOpen') : t('actions.restoreHint')} expanded={!!backups} onClick={() => void (async () => setBackups(backups ? null : await api.backups()))()} disabled={busy} />
       </List>
       {backups &&
         (backups.length === 0 ? (

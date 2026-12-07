@@ -24,6 +24,24 @@ export function AddIcon() {
   )
 }
 
+/** Минус: уменьшить изображение в просмотре. */
+export function ZoomOutIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 12h12" />
+    </svg>
+  )
+}
+
+/** Крестик: закрыть просмотр. */
+export function CloseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m18 6-12 12M6 6l12 12" />
+    </svg>
+  )
+}
+
 /** Корзина: удалить запись. */
 export function TrashIcon() {
   return (
@@ -52,7 +70,7 @@ export function EyeOffIcon() {
   )
 }
 
-/** Две круговые стрелки: обновить список. */
+/** Две круговые стрелки: обновить список, заменить подпись. */
 export function RefreshIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -240,17 +258,6 @@ export function SignatureIcon() {
   )
 }
 
-/** Картинка: выбрать изображение. */
-export function ImageIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <circle cx="9" cy="9" r="2" />
-      <path d="M21 15l-5-5L5 21" />
-    </svg>
-  )
-}
-
 /** Список: списки моделей. */
 export function ListIcon() {
   return (
@@ -270,7 +277,7 @@ export function FileIcon() {
   )
 }
 
-/** Документ с пером: запись в рапорт. */
+/** Документ с пером: «Запись». */
 export function WriteDocIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -328,16 +335,6 @@ export function FactoryIcon() {
       <path d="M2 20V9l6 4V9l6 4V4h6v16Z" />
       <path d="M2 20h20" />
       <path d="M7 16h1M12 16h1M17 16h1" />
-    </svg>
-  )
-}
-
-/** Колба: лаборатория. */
-export function FlaskIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M9 3h6M10 3v6l-5.6 9.4A2 2 0 0 0 6.1 21.5h11.8a2 2 0 0 0 1.7-3.1L14 9V3" />
-      <path d="M7 15h10" />
     </svg>
   )
 }

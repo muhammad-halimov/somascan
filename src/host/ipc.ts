@@ -5,9 +5,10 @@
  */
 import path from 'node:path'
 import { app, dialog, ipcMain, nativeTheme, shell, type OpenDialogOptions } from 'electron'
+import { LAB_EXTENSIONS } from '@/shared/laborator'
 import { message } from '@/shared/messages'
 import { IPC, type ActionName, type BellEvent, type InitData, type OpenTarget } from '@/shared/protocol'
-import { betsyManual, DESKS, isOneOf, MAC_VOLUMES, uncPath, workplaceTarget, WORKPLACES, type FileKind, type SettingsPatch, type StorageTarget, type Workplace } from '@/shared/settings'
+import { betsyDir, deskOfTable, isDeskTable, isOneOf, MAC_VOLUMES, SIGNATURES, uncPath, workplaceTarget, type FileKind, type SettingsPatch, type Signature, type StorageTarget } from '@/shared/settings'
 import { confirmBox } from './dialogs'
 import type { HostServices } from './HostServices'
 
@@ -61,23 +62,22 @@ export function registerIpc(h: HostServices): void {
   ipcMain.handle(IPC.pick, (_e, kind: FileKind, current?: string) => {
     const s = settings.getSnapshot()
     const f = settings.files()
-    // таблица лаборатории или контроля качества — со своим местом хранения, рядом с таблицами цеха её не ищем
-    const desk = isOneOf(DESKS)(kind) ? kind : null
+    // таблица рабочего места с одной таблицей (лаборатории у качества) — со своим местом хранения, рядом с таблицами
+    // цеха её не ищем
+    const desk = isDeskTable(kind) ? deskOfTable(kind) : null
     const cur = current || (desk ? '' : (kind === 'sarjele' || kind === 'probe' ? f[kind] : '') || settings.consumFiles()[0] || f.sarjele) || ''
-    return choose(cur && path.dirname(cur), desk ? s.desks[desk].target : s.target, { properties: ['openFile'], filters: [{ name: 'Excel', extensions: ['xlsx', 'xlsm'] }] })
+    // таблица лаборатории бывает и .xls (Excel 97–2003)
+    const extensions = desk ? [...LAB_EXTENSIONS] : ['xlsx', 'xlsm']
+    return choose(cur && path.dirname(cur), desk ? s.desks[desk].target : s.target, { properties: ['openFile'], filters: [{ name: 'Excel', extensions }] })
   })
 
   ipcMain.handle(IPC.check, (_e, kind: FileKind, file?: string) => storage.check(kind, file))
 
-  // рапорты Betsy: директория (последний рапорт в ней; у качества — куда ложится фиша) или, вручную, сам рапорт
+  // директория рапортов Betsy: куда ложится напечатанная фиша
   ipcMain.handle(IPC.pickBetsy, () => {
     const s = settings.getSnapshot()
-    const target = workplaceTarget(s)
-    const { dirs, files } = s.betsy
-    if (!betsyManual(s)) return choose(dirs[target], target, { properties: ['openDirectory'] })
-    return choose(files[target] ? path.dirname(files[target]) : dirs[target], target, { properties: ['openFile'], filters: [{ name: 'Word', extensions: ['docx'] }] })
+    return choose(betsyDir(s), workplaceTarget(s), { properties: ['openDirectory'] })
   })
-  ipcMain.handle(IPC.checkBetsy, (_e, source: string, manual: boolean) => storage.checkBetsy(source, manual))
   ipcMain.handle(IPC.checkBetsyDir, (_e, dir: string) => storage.checkBetsyDir(dir))
   ipcMain.handle(IPC.writeBetsy, () => h.writeBetsy())
   ipcMain.handle(IPC.cancelWrite, () => sync.cancelWrite())
@@ -101,9 +101,9 @@ export function registerIpc(h: HostServices): void {
 
   ipcMain.handle(IPC.mountSmb, () => storage.mount())
   ipcMain.handle(IPC.smbStatus, () => storage.smb.status())
-  ipcMain.handle(IPC.signature, (_e, place: Workplace) => (isOneOf(WORKPLACES)(place) ? signatures.preview(place) : null))
-  ipcMain.handle(IPC.pickSignature, (_e, place: Workplace) => (isOneOf(WORKPLACES)(place) ? signatures.pick(place, window.win) : null))
-  ipcMain.handle(IPC.removeSignature, (_e, place: Workplace) => (isOneOf(WORKPLACES)(place) ? signatures.remove(place) : undefined))
+  ipcMain.handle(IPC.signature, (_e, owner: Signature) => (isOneOf(SIGNATURES)(owner) ? signatures.preview(owner) : null))
+  ipcMain.handle(IPC.pickSignature, (_e, owner: Signature) => (isOneOf(SIGNATURES)(owner) ? signatures.pick(owner, window.win) : null))
+  ipcMain.handle(IPC.removeSignature, (_e, owner: Signature) => (isOneOf(SIGNATURES)(owner) ? signatures.remove(owner) : undefined))
 
   ipcMain.handle(IPC.smbPassword, () => settings.smbPassword())
 
@@ -111,7 +111,11 @@ export function registerIpc(h: HostServices): void {
   ipcMain.handle(IPC.driveSignOut, () => drive.signOut())
   ipcMain.handle(IPC.bridgeBell, (_e, event: BellEvent) => bridge.bell(event))
 
-  ipcMain.handle(IPC.clearJournal, () => journal.clear())
+  // журнал очищен — слежение продолжается и сразу показывает текущее состояние
+  ipcMain.handle(IPC.clearJournal, () => {
+    journal.clear()
+    watcher.journalCleared()
+  })
 
   ipcMain.handle(IPC.open, (_e, what: OpenTarget) => {
     if (what === 'log') shell.showItemInFolder(paths.logFile)

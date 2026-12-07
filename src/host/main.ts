@@ -51,12 +51,17 @@ else {
     const hidden = h.settings.getSnapshot().startMinimized && h.tray.exists
     if (hidden) quietUntil = Date.now() + HIDDEN_START_GRACE_MS
     const win = h.window.create(hidden)
-    h.journal.event('info', message('event.appStarted', { version: app.getVersion() }))
-    // продолжаем с того же места: если слежение было включено перед выходом — включаем снова
-    if (h.settings.getSnapshot().running) {
-      h.journal.event('info', message('event.resume'))
-      win.webContents.once('did-finish-load', () => void h.watcher.start())
-    }
+    win.webContents.once('did-finish-load', () => {
+      // сколько шёл запуск — от начала процесса до загруженного окна
+      h.journal.event('info', message('event.appStarted', { version: app.getVersion(), seconds: process.uptime().toFixed(1) }))
+      // окно готово — теперь фоновое: драйвер окон Betsy (слежение возьмёт его же)
+      h.prepareBetsy()
+      // продолжаем с того же места: если слежение было включено перед выходом — включаем снова
+      if (h.settings.getSnapshot().running) {
+        h.journal.event('info', message('event.resume'))
+        void h.watcher.start()
+      }
+    })
     app.on('activate', reopen)
   }).catch((e: unknown) => {
     // запуск не удался: сказать об этом, а не висеть процессом без окна
@@ -71,6 +76,8 @@ else {
     h.tray.destroy()
     h.window.quitting = true
     h.watcher.halt()
+    // запасной движок печати (оператор ещё не ответил на вопрос) — не прогон: не ждём его, а закрываем
+    h.sync.dropWarm()
     if (h.sync.getSnapshot().busy || h.runner.active) {
       // не обрываем запись в файлы посреди прогона
       e.preventDefault()

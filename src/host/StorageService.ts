@@ -3,38 +3,33 @@
  * `DriveService` (есть ли в папке), листы — эта же проверка по скачанной копии.
  *
  * Проверка: есть ли файл и совпадает ли его строение с тем, что программа из него читает и куда пишет:
- *   цех          — листы: «Decont Lunar» (`CONSUM_SHEET`) в Consum, лист года в Probe, листы проектов в Sarjele;
- *   лаборатория  — шапка с «Rc decofr.» и «Rc transf.», у каждой «Nr.bul.», «Data» (таблица разделена миграцией),
- *                  и «Rc 28 zile»;
- *   качество     — таблиц нет (`TABLELESS`): проверяется только директория, куда ложится фиша (`checkBetsyDir`).
- * Листы читаются из `xl/workbook.xml`, шапка — из первых строк листов (`./workbookHead`), без разбора всей книги:
- * быстро даже для большого файла на сетевом диске. Файлы читаются асинхронно (`./files`): медленный сетевой диск
+ *   цех       — листы: «Decont Lunar» (`CONSUM_SHEET`) в Consum, лист года в Probe, листы проектов в Sarjele;
+ *   качество  — таблица лаборатории (.xlsx или .xls): шапка с «Rc decofr.» и «Rc transf.» (прочность, «Nr.bul.»
+ *               и «Data» — в одной ячейке, таблица не разделена прежней миграцией); директория, куда ложится фиша
+ *               из Betsy (`checkBetsyDir`): есть ли и можно ли писать.
+ * Листы читаются из `xl/workbook.xml`, шапка — из первых строк листов (`./workbookHead`, у .xls — `engine/XlsReader`),
+ * без разбора всей книги: быстро даже для большого файла на сетевом диске. Файлы читаются асинхронно (`./files`): медленный сетевой диск
  * не останавливает программу; не ответил за `CHECK_TIMEOUT_MS` — проверка сообщает об этом.
  *
  * Таблицы на сетевом диске читаются средствами системы, как обычные файлы; перед работой программа подключает
  * общую папку сама, если таблицы на ней недоступны (`SyncService.readyToRead`).
- *
- * Рапорты Betsy (`checkBetsy`): у директории — её последний рапорт, у рапорта, выбранного вручную, — он сам;
- * рапорт читается как для записи (`engine/betsy/BetsyReport`): элемент и строка результата на месте. У контроля
- * качества директория — куда ложится фиша из Betsy (`checkBetsyDir`): есть ли и можно ли писать.
  */
 import fs from 'node:fs'
-import path from 'node:path'
-import { BetsyReport, isReportName } from '@/engine/betsy/BetsyReport'
+import { isReportName } from '@/engine/betsy/BetsyReport'
 import { columnLetters } from '@/engine/Cells'
 import { findHeader, HEADER_ROWS, LAB_SOURCES, type LabSource } from '@/engine/laborator/LabHeader'
 import { CONSUM_SHEET } from '@/shared/books'
 import { message, MessageError, type Message } from '@/shared/messages'
 import type { CheckResult, ShareResult } from '@/shared/protocol'
-import { activeFiles, deskFile, DESKS, isOneOf, type FileKind } from '@/shared/settings'
+import { activeFiles, deskFile, deskOfTable, isDeskTable, type FileKind } from '@/shared/settings'
 import type { DriveService } from './drive/DriveService'
-import { openInEditor, resolveBetsyReport, withTimeout } from './files'
+import { openInEditor, withTimeout } from './files'
 import type { Journal } from './Journal'
 import type { SettingsStore } from './SettingsStore'
 import { SmbShare } from './SmbShare'
-import { visibleSheets, workbookHead } from './workbookHead'
+import { tableHead, visibleSheets } from './workbookHead'
 
-/** Сколько ждать проверки таблицы или рапорта, мс: дольше — сетевой диск не отвечает. */
+/** Сколько ждать проверки таблицы или директории, мс: дольше — сетевой диск не отвечает. */
 const CHECK_TIMEOUT_MS = 20_000
 
 /** Итог проверки, которая не ответила вовремя. */
@@ -56,8 +51,8 @@ export class StorageService {
   /** Проверяет файл вида `kind` (по умолчанию — путь из настроек; у Google Drive — имя в папке). */
   check(kind: FileKind, fileArg?: string): Promise<CheckResult> {
     const settings = this.settings.getSnapshot()
-    // таблица лаборатории или контроля качества — только на этом компьютере или сетевом диске
-    if (isOneOf(DESKS)(kind)) return this.checkFile(kind, fileArg ?? deskFile(settings, kind))
+    // таблица рабочего места с одной таблицей (лаборатории у качества) — только на этом компьютере или сетевом диске
+    if (isDeskTable(kind)) return this.checkFile(kind, fileArg ?? deskFile(settings, deskOfTable(kind)))
     const file = fileArg ?? (kind === 'consum' ? '' : activeFiles(settings)[kind])
     if (this.drive.active()) return this.drive.check(kind, file, (k, local) => this.checkFile(k, local))
     return this.checkFile(kind, file)
@@ -76,6 +71,12 @@ export class StorageService {
     if (!st) return { ok: false, msg: message('check.notFound') }
     try {
       const bytes = await fs.promises.readFile(file)
+      // таблица лаборатории (.xlsx или .xls): шапка — как её ищет движок
+      if (kind === 'laborator') {
+        const header = await StorageService.labHeader(bytes)
+        if ('error' in header) return { ok: false, msg: header.error }
+        return { ok: true, msg: message((await openInEditor(file)) ? 'check.labOkOpen' : 'check.labOk', { columns: header.columns, date: st.mtimeMs }) }
+      }
       const sheets = await visibleSheets(bytes)
       if (kind === 'consum' && !sheets.includes(CONSUM_SHEET)) return { ok: false, msg: message('check.noConsumSheet', { sheet: CONSUM_SHEET }), sheets }
       if (kind === 'probe') {
@@ -87,11 +88,6 @@ export class StorageService {
         if (missing.length) return { ok: false, msg: message('check.noProjectSheets', { sheets: missing.join(', ') }), sheets }
       }
       const open = await openInEditor(file)
-      if (kind === 'laborator') {
-        const header = await StorageService.labHeader(bytes)
-        if ('error' in header) return { ok: false, msg: header.error, sheets }
-        return { ok: true, msg: message(open ? 'check.labOkOpen' : 'check.labOk', { columns: header.columns, date: st.mtimeMs }), sheets }
-      }
       return { ok: true, msg: message(open ? 'check.okOpen' : 'check.ok', { n: sheets.length, date: st.mtimeMs }), sheets }
     } catch (e) {
       return { ok: false, msg: message('check.unreadable', { error: (e as Error).message }) }
@@ -99,30 +95,21 @@ export class StorageService {
   }
 
   /**
-   * Шапка таблицы лаборатории (как её ищет движок): разделена ли таблица и где результаты для фиши — «Rc decofr.»
-   * и «Rc transf.» с их «Nr.bul.» и «Data».
-   * @returns Строка шапки и колонки («Rc decofr. H–J · Rc transf. L–N») или почему таблица не подходит.
+   * Шапка таблицы лаборатории (.xlsx или .xls, как её ищет движок): где результаты для фиши — «Rc decofr.»
+   * и «Rc transf.» (прочность, «Nr.bul.» и «Data» — в одной ячейке).
+   * @returns Строка шапки и колонки («Rc decofr. H · Rc transf. J») или почему таблица не подходит (нет шапки,
+   *   разделена прежней миграцией, .xls не читается).
    */
   static async labHeader(bytes: Uint8Array): Promise<{ row: number; columns: string } | { error: Message }> {
     try {
-      const header = findHeader(await workbookHead(bytes, HEADER_ROWS))
-      if (header.splits.length) return { error: message('check.labNotSplit') }
+      const header = findHeader(await tableHead(bytes, HEADER_ROWS))
       const sources = (Object.keys(LAB_SOURCES) as LabSource[]).filter((k) => header[k])
-      const columns = sources.map((k) => `${LAB_SOURCES[k]} ${columnLetters(header[k])}–${columnLetters(header[k] + 2)}`).join(' · ')
+      const columns = sources.map((k) => `${LAB_SOURCES[k]} ${columnLetters(header[k])}`).join(' · ')
       return { row: header.header, columns }
     } catch (e) {
       if (e instanceof MessageError) return { error: e.msg }
       throw e
     }
-  }
-
-  /**
-   * Проверяет рапорт Betsy (`manual`) или директорию рапортов — её последний рапорт (`resolveBetsyReport`, как
-   * у «Записи»). Итог — элемент рапорта: код, серия, «TURNAT LA».
-   */
-  checkBetsy(source: string, manual: boolean): Promise<CheckResult> {
-    if (!source) return Promise.resolve({ ok: false, msg: message('check.noPath') })
-    return withTimeout(this.readBetsy(source, manual), CHECK_TIMEOUT_MS, timedOut)
   }
 
   /** Проверяет директорию, куда ложится фиша из Betsy: есть, это папка, можно писать; итог — сколько в ней рапортов. */
@@ -131,6 +118,7 @@ export class StorageService {
     return withTimeout(this.readBetsyDir(dir), CHECK_TIMEOUT_MS, timedOut)
   }
 
+  /** Проверка директории фиш: есть, папка, пишется; сколько в ней рапортов. */
   private async readBetsyDir(dir: string): Promise<CheckResult> {
     const st = await fs.promises.stat(dir).catch(() => null)
     if (!st) return { ok: false, msg: message('betsy.notFound', { path: dir }) }
@@ -141,20 +129,6 @@ export class StorageService {
       return { ok: true, msg: message('check.betsyDirOk', { n: reports }) }
     } catch (e) {
       return { ok: false, msg: message('check.betsyReadOnly', { error: (e as Error).message }) }
-    }
-  }
-
-  /** Проверка рапорта: какой рапорт и его элемент. */
-  private async readBetsy(source: string, manual: boolean): Promise<CheckResult> {
-    const found = await resolveBetsyReport(source, manual)
-    if ('error' in found) return { ok: false, msg: found.error }
-    try {
-      const { element } = await BetsyReport.open(await fs.promises.readFile(found.file))
-      const params = { file: path.basename(found.file), code: element.code || '—', serie: element.serie || '—', cast: element.castText || '—' }
-      return { ok: true, msg: message(manual ? 'check.betsyReport' : 'check.betsyLatest', params) }
-    } catch (e) {
-      if (e instanceof MessageError) return { ok: false, msg: e.msg }
-      return { ok: false, msg: message('check.unreadable', { error: (e as Error).message }) }
     }
   }
 

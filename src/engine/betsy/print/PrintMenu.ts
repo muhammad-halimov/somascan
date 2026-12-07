@@ -2,11 +2,17 @@
  * Меню Print главного окна Betsy и шаблон фиши: меню открывается стрелкой справа на кнопке Print; шаблон —
  * поле «Label-Layout» → список шаблонов (листая вниз, затем вверх) → нужный, затем проверка, что он применился.
  * Открытое меню не открывается заново, открытый список — тоже (повторный щелчок закрыл бы его).
+ * Кнопка Print находится один раз на окно Betsy (поиск по окну — до секунды, а меню за печать открывается 4 раза);
+ * её место читается заново после каждого `attach` одним запросом (окно могли развернуть или сдвинуть) и дальше,
+ * пока идёт печать, не меняется.
  */
 import { message } from '@/shared/messages'
-import { fail, midY, type BetsyScreen } from './BetsyScreen'
+import { fail, midY, shown, type BetsyScreen } from './BetsyScreen'
 import { OFFSETS, PAGES, PRINT_MENU, WAIT } from './BetsySpec'
 import type { UiElement } from './windows/WinDriver'
+
+/** Кнопка Print в главном окне Betsy. */
+const PRINT_BUTTON = { type: 'MenuItem', name: PRINT_MENU.button } as const
 
 /** Шаблон в строке списка: значение без «;» на конце. */
 const listText = (e: UiElement) => (e.value ?? e.name).replace(/;+$/, '')
@@ -15,8 +21,29 @@ const listText = (e: UiElement) => (e.value ?? e.name).replace(/;+$/, '')
 export class PrintMenu {
   private readonly screen: BetsyScreen
 
+  /** Кнопка Print: находится один раз на окно Betsy. */
+  private button: UiElement | null = null
+  /** Стрелка кнопки Print сейчас или `null` — место кнопки ещё не читалось после `attach`. */
+  private arrow: [number, number] | null = null
+
   constructor(screen: BetsyScreen) {
     this.screen = screen
+  }
+
+  /** Забывает кнопку Print (окно Betsy сменилось, драйвер забыл элементы). */
+  forget(): void {
+    this.button = null
+    this.arrow = null
+  }
+
+  /** Окно Betsy найдено заново (`attach`): кнопка та же, её место перечитывается. */
+  moved(): void {
+    this.arrow = null
+  }
+
+  /** Находит кнопку Print заранее (пока оператор подтверждает запись): перед щелчком останется прочитать её место. */
+  async locate(): Promise<void> {
+    this.button ??= await this.screen.inMain(PRINT_BUTTON)
   }
 
   /**
@@ -24,9 +51,21 @@ export class PrintMenu {
    * @throws {MessageError} Кнопки Print нет.
    */
   async printArrow(): Promise<[number, number]> {
-    const button = await this.screen.inMain({ type: 'MenuItem', name: PRINT_MENU.button })
-    if (!button) throw fail(message('betsyPrint.noPrint'))
-    return [button.rect[2] - OFFSETS.arrow, midY(button.rect)]
+    if (this.arrow) return this.arrow
+    const started = Date.now()
+    let button = await this.screen.placed(this.button, PRINT_BUTTON)
+    if (button && !shown(button.rect)) {
+      // кнопка есть, но не видна (одноимённая скрытая, обзор сделан при свёрнутом окне): ищется видимая
+      this.screen.forgetSurvey()
+      button = await this.screen.inMain(PRINT_BUTTON, true)
+    }
+    this.button = button
+    // кнопки нет или её не видно (окно Betsy свёрнуто): щёлкать некуда
+    if (!button || !shown(button.rect)) throw fail(message('betsyPrint.noPrint'))
+    const { rect } = button
+    this.arrow = [rect[2] - OFFSETS.arrow, midY(rect)]
+    this.screen.log.detail(`кнопка ${PRINT_MENU.button}: ${Date.now() - started} мс`)
+    return this.arrow
   }
 
   /**
@@ -35,7 +74,9 @@ export class PrintMenu {
    */
   async openPrint(): Promise<UiElement> {
     const { screen } = this
-    if ((await screen.popups()).length) {
+    const popups = await screen.popups()
+    // всплывающее окно с пунктами меню — меню, возможно, уже открыто; без них (подсказка ячейки под курсором) — нет
+    if (popups.length && (await screen.driver.find(popups, { type: 'MenuItem', first: true })).length) {
       const open = await screen.waitElement('MenuItem', { name: PRINT_MENU.labelLayout }, WAIT.glance)
       if (open) return open
     }

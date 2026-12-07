@@ -60,7 +60,7 @@ function setup() {
   }
   const events: Message[] = []
   const runs: RunSummary[] = []
-  const state: RunState = { status: 'watching', busy: null, nextCheckAt: null, lastCheckAt: null, lastRunAt: null, pending: [], cancelling: false, bridge: { syncedAt: null, waiting: false, problem: null, bell: null, bellError: null } }
+  const state: RunState = { status: 'watching', busy: null, nextCheckAt: null, lastCheckAt: null, lastRunAt: null, pending: [], cancelling: false, queued: null, bridge: { syncedAt: null, waiting: false, problem: null, bell: null, bellError: null } }
   const sync = {
     getSnapshot: () => state,
     setBridge: (patch: Partial<RunState['bridge']>) => (state.bridge = { ...state.bridge, ...patch }),

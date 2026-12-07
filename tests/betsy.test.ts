@@ -1,29 +1,29 @@
 /**
- * Рапорт Betsy (`--laborator --betsy`): элемент рапорта находится в таблице лаборатории (тот же элемент,
- * заполненные прочность / Nr.bul. / Data, «Data» — за 0–3 рабочих дня до «TURNAT LA», выходные не в счёт;
- * «Data turn. elem.» не в счёт; лучшая — с серией рапорта), прочность, дата и подпись лаборанта ложатся в строку
- * результата: у армированного элемента — «Rc decofr.» в строку 6, у преднапряжённого — «Rc transf.» в строку 7.
- * Копии обоих файлов, таблица не меняется; повторная запись заменяет записанное. Рапорт и таблица — как настоящие:
- * рамки Betsy (`w:framePr`; ячейка — и одним прогоном с переносами, как в DOCX из Betsy) и разделённая таблица
- * лаборатории.
+ * Результат лаборатории в фише Betsy (`engine/betsy/LabResult`, часть печати фиши у контроля качества): элемент фиши
+ * находится в таблице лаборатории (тот же элемент, заполненные прочность / Nr.bul. / Data, «Data» — за 0–3 рабочих
+ * дня до «TURNAT LA», выходные не в счёт; «Data turn. elem.» не в счёт; лучшая — с серией фиши), прочность, дата
+ * и подпись лаборанта ложатся в строку результата: у армированного элемента — «Rc decofr.» в строку 6,
+ * у преднапряжённого — «Rc transf.» в строку 7. Копия таблицы, таблица не меняется; повторная запись заменяет
+ * записанное. Фиша и таблица — как настоящие: рамки Betsy (`w:framePr`; ячейка — и одним прогоном с переносами, как
+ * в DOCX из Betsy) и разделённая таблица лаборатории.
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
-import { BetsyReport, isReportName, latestReport, parseReportDate } from '../src/engine/betsy/BetsyReport'
+import { BetsyReport, isReportName, parseReportDate } from '../src/engine/betsy/BetsyReport'
 import { pngSize } from '../src/engine/betsy/FrameDocument'
+import { LabResult } from '../src/engine/betsy/LabResult'
 import { dateLabel, isWeekend, workdaysBefore, workdaysBetween } from '../src/engine/dates'
 import { parseEngineOptions } from '../src/engine/EngineOptions'
 import { sameElement, sameProject, seriesContains, valueLabel } from '../src/engine/laborator/LabMatch'
-import { resolveBetsyReport } from '../src/host/files'
+import { MemorySink, RunReport } from '../src/engine/RunReport'
 import { StorageService } from '../src/host/StorageService'
-import { ENGINE_EXIT, runOutcome } from '../src/shared/protocol'
-import { betsySource, DEFAULT_SETTINGS, parseSettings, type AppSettings } from '../src/shared/settings'
-import { png, runEngine } from './fixtures'
+import { MessageError, type Message } from '../src/shared/messages'
+import { betsyDir, DEFAULT_SETTINGS, parseSettings, type AppSettings } from '../src/shared/settings'
+import { day, png, writeLaborator } from './fixtures'
 
 // ── Рапорт ───────────────────────────────────────────────────────────────────
 
@@ -91,65 +91,40 @@ async function betsyDocx(fields: { code?: string; serie?: string; project?: stri
 
 // ── Таблица лаборатории ──────────────────────────────────────────────────────
 
-const day = (d: number, m = 11) => new Date(Date.UTC(2026, m - 1, d))
-
-/**
- * Разделённая таблица лаборатории (шапка в строке 5, как настоящая): «Rc decofr.» — H–J, «Rc transf.» — L–N
- * (`transfSplit: false` — «Rc transf.» ещё одной ячейкой, как до её миграции).
- */
-async function writeLaborator(file: string, transfSplit = true): Promise<void> {
-  const wb = new ExcelJS.Workbook()
-  const ws = wb.addWorksheet('Sheet1')
-  ws.getCell('A1').value = 'SOMACO GRUP PREFABRICATE SRL'
-  const transf = transfSplit ? ['Rc transf.', 'Nr.bul.', 'Data'] : ['Rc transf.\nNr.bul./\nData']
-  const head = ['Data turn. elem.', 'Obiectul \nNr.Proiect', 'Denum \nelem. pref.', 'Simbol\nElement\nPrefabricat', 'Nr.\nproba', 'Seria elem\nPrefabricat', 'Clasa beton', 'Rc decofr.', 'Nr.bul.', 'Data', 'Rci transf.\nNr.bul./\nData', ...transf, 'Rc livrare\nNr.bul./\nData', 'Rc 28 zile\n\n', 'Nr.bul.', 'Data', 'OBSERVATII\nTIP ADITIV']
-  head.forEach((h, i) => (ws.getCell(5, i + 1).value = h))
-  const po08 = 'PREDALE POD \nPO 08'
-  // «Data turn. elem.» (A) не в счёт: у подходящих строк она нарочно далеко, у неподходящей — в окне
-  const rows: Array<Record<string, ExcelJS.CellValue>> = [
-    // 6: «Data» (ср 28.10) за 4 рабочих дня до «TURNAT LA» (вт 03.11) — не подходит; до пн 02.11 — 3, подходит
-    { A: day(2), C: po08, D: 'TIP 1', F: '92/8752-P-1-1323÷1350', H: 36.1, I: '1151B', J: day(28, 10) },
-    // 7: другой элемент (TIP 1f)
-    { A: day(2), C: po08, D: 'TIP 1f', F: '92/8752-P-1f-26;27;28', H: 30.1, I: '1158B', J: day(3) },
-    // 8: подходит, серии рапорта нет
-    { A: day(1, 1), C: po08, D: 'TIP 1', F: '92/8752-P-1-1351÷1378', H: 33.3, I: '1158B', J: day(3) },
-    // 9: другой мост (PO 01)
-    { A: day(2), C: 'PREDALE POD \nPO 01', D: 'TIP 1', F: '92/8752-P-1-1÷20', H: 40, I: '1159B', J: day(3) },
-    // 10: результат ещё не разделён и без бюллетеня — пропускается
-    { A: day(3), C: po08, D: 'TIP 1', F: '92/8752-P-1-1379÷1400', H: '34.8\n1145B/3 0.10.2026' },
-    // 11: подходит, с серией рапорта (628 в 620÷640)
-    { C: po08, D: 'TIP 1', F: '92/8752-P-1-620÷640', H: 35, I: '1200B', J: day(31, 10) },
-    // 12: преднапряжённая балка — «Rc transf.» (L–N); «Rci transf.» (K) — то же одной ячейкой, «Rc decofr.» — не то
-    { C: 'GRINDA POD', D: '210-C2a', F: '92/8752-G-210-1÷5', H: 30, I: '1190B', J: day(20), K: '52.4\n1201B/20.11.2026', ...(transfSplit ? { L: 52.4, M: '1201B', N: day(20) } : { L: '52.4\n1201B/20.11.2026' }) },
-  ]
-  rows.forEach((values, i) => {
-    for (const [column, value] of Object.entries(values)) ws.getCell(`${column}${6 + i}`).value = value
-  })
-  await wb.xlsx.writeFile(file)
-}
-
-/** Папка с таблицей лаборатории, папкой рапортов (старый и новый рапорт) и подписью. */
-async function workspace(report: Parameters<typeof betsyDocx>[0] = {}, transfSplit = true) {
+/** Папка с таблицей лаборатории, папкой рапортов (в ней фиша) и подписью лаборанта. */
+async function workspace(report: Parameters<typeof betsyDocx>[0] = {}, ext: 'xlsx' | 'xls' = 'xlsx') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'somasync-betsy-'))
-  const lab = path.join(dir, 'Laborator.xlsx')
-  await writeLaborator(lab, transfSplit)
+  const lab = path.join(dir, `Laborator.${ext}`)
+  await writeLaborator(lab)
   const reports = path.join(dir, 'Rapoarte')
   fs.mkdirSync(reports)
-  const old = path.join(reports, 'A_old.docx')
-  fs.writeFileSync(old, await betsyDocx({ code: 'C2' }))
-  fs.utimesSync(old, new Date(Date.UTC(2026, 10, 1)), new Date(Date.UTC(2026, 10, 1)))
   const latest = path.join(reports, 'Betsy_report.docx')
   fs.writeFileSync(latest, await betsyDocx(report))
   const signature = path.join(dir, 'laborator.png')
   fs.writeFileSync(signature, png(40, 10))
-  return { dir, lab, reports, old, latest, signature }
+  return { dir, lab, reports, latest, signature }
 }
 
-/** «Запись»: рапорт — как у главного процесса (`resolveBetsyReport`: директория — её последний рапорт), затем движок. */
-async function write(f: { dir: string; lab: string }, source: string, signature = '', signal?: AbortSignal) {
-  const found = await resolveBetsyReport(source, !fs.statSync(source).isDirectory())
-  assert.ok('file' in found, 'рапорт найден')
-  return runEngine(f.dir, ['--laborator', '--betsy', '--apply', f.lab, found.file], signature ? { SIGNATURE: signature } : {}, signal)
+/** Метка копий в тестах. */
+const STAMP = '2026-11-03_10-00-00'
+
+/**
+ * Результат лаборатории — в фишу `f.latest` (как его записывает печать): заполненная фиша сохраняется и сверяется.
+ * @returns Что записано (`lab`), предупреждения и технический вывод; не записано — `error` (фиша не тронута).
+ */
+async function write(f: { lab: string; latest: string }, signature = '') {
+  const sink = new MemorySink()
+  const report = new RunReport(sink, 'betsy-print', true)
+  const text = () => sink.lines.join('\n')
+  try {
+    const filled = await new LabResult({ lab: f.lab, signature, backupDays: 30 }, report, STAMP).fill(new Uint8Array(fs.readFileSync(f.latest)), path.basename(f.latest))
+    fs.writeFileSync(f.latest, filled.bytes)
+    assert.deepEqual(await LabResult.verify(new Uint8Array(fs.readFileSync(f.latest)), filled), [], 'записанное на месте')
+    return { lab: filled.summary, error: null, warnings: report.summary.warnings, text: text() }
+  } catch (e) {
+    if (!(e instanceof MessageError)) throw e
+    return { lab: null, error: e.msg as Message, warnings: report.summary.warnings, text: text() }
+  }
 }
 
 const open = async (file: string) => BetsyReport.open(fs.readFileSync(file))
@@ -198,7 +173,7 @@ test('рабочие дни: выходные не в счёт', () => {
   assert.deepEqual(workdaysBefore(day(9), 0), day(9), '0 дней — только сам день')
 })
 
-test('даты рапорта, размер PNG, последний рапорт папки (замки Word и скрытые — мимо)', () => {
+test('даты рапорта, размер PNG, имена рапортов (замки Word и скрытые — мимо)', () => {
   assert.deepEqual(parseReportDate('03/11/2026'), day(3))
   assert.equal(parseReportDate('31/02/2026'), null)
   assert.equal(parseReportDate('—'), null)
@@ -206,8 +181,6 @@ test('даты рапорта, размер PNG, последний рапорт
   assert.deepEqual(pngSize(png(40, 10)), { width: 40, height: 10 })
   assert.equal(pngSize(Buffer.from('not a png at all, really not')), null)
   assert.deepEqual(['a.docx', '~$b.docx', '.c.docx', 'd.pdf', 'e.DOCX'].filter(isReportName), ['a.docx', 'e.DOCX'])
-  assert.equal(latestReport([{ name: 'a.docx', mtimeMs: 1 }, { name: 'e.DOCX', mtimeMs: 5 }, { name: 'b.docx', mtimeMs: 5 }]), 'e.DOCX')
-  assert.equal(latestReport([]), null)
 })
 
 test('рапорт: элемент из рамок, строка 6; запись и повторная запись заменяют записанное', async () => {
@@ -263,159 +236,107 @@ test('рапорт другого вида — ошибка с причиной'
   await assert.rejects(BetsyReport.open(Buffer.from('not a zip')), (e: Error & { msg?: { code: string } }) => e.msg?.code === 'betsy.notDocx')
 })
 
-test('запись: последний рапорт папки, строка с серией рапорта, копии обоих файлов, таблица не меняется', async () => {
+test('результат в фишу: строка с серией фиши, копия таблицы, таблица не меняется', async () => {
   const f = await workspace()
   const labBefore = fs.readFileSync(f.lab)
-  const oldBefore = fs.readFileSync(f.old)
-  const { code, summary } = await write(f, f.reports, f.signature)
-  assert.equal(code, 0)
-  assert.equal(summary.error, null)
-  assert.equal(runOutcome(summary, code), 'wrote')
-  assert.equal(summary.verified, true)
-  assert.deepEqual(summary.betsy, {
-    report: 'Betsy_report.docx', element: 'PO08-TIP1', serie: '628', cast: '03/11/2026', reportRow: 6, column: 'Rc decofr.',
+  const { lab, error } = await write(f, f.signature)
+  assert.equal(error, null)
+  assert.deepEqual(lab, {
+    element: 'PO08-TIP1', cast: '03/11/2026', reportRow: 6, column: 'Rc decofr.',
     row: 11, value: '35.0', bulletin: '1200B', date: '31.10.2026', signature: 'laborator.png', others: 1,
   })
   assert.deepEqual((await open(f.latest)).lab, { row: 6, value: '35.0', date: '31/10/2026', signed: true })
   assert.deepEqual(fs.readFileSync(f.lab), labBefore, 'таблица лаборатории не меняется')
-  assert.deepEqual(fs.readFileSync(f.old), oldBefore, 'старый рапорт не трогается')
-  assert.equal(fs.readdirSync(path.join(f.dir, 'backup', 'Laborator')).length, 1)
-  assert.deepEqual(fs.readdirSync(path.join(f.reports, 'backup', 'Betsy')), [`${summary.backup}_Betsy_report.docx`])
+  assert.deepEqual(fs.readdirSync(path.join(f.dir, 'backup', 'Laborator')), [`${STAMP}_Laborator.xlsx`])
 })
 
-test('запись: без серии — самая поздняя «Data»; без подписи — предупреждение, рапорт без подписи', async () => {
+test('результат в фишу: без серии — самая поздняя «Data»; без подписи — предупреждение, результат без подписи', async () => {
   const f = await workspace({ serie: '' })
-  const { code, summary } = await write(f, f.latest)
-  assert.equal(code, 0)
-  assert.equal(summary.betsy?.row, 8)
-  assert.equal(summary.betsy?.value, '33.3')
-  assert.equal(summary.betsy?.signature, null)
-  assert.ok(summary.warnings.some((w) => w.code === 'betsy.noSignature'))
+  const { lab, warnings } = await write(f)
+  assert.equal(lab?.row, 8)
+  assert.equal(lab?.value, '33.3')
+  assert.equal(lab?.signature, null)
+  assert.ok(warnings.some((w) => w.code === 'betsy.noSignature'))
   assert.deepEqual((await open(f.latest)).lab, { row: 6, value: '33.3', date: '03/11/2026', signed: false })
 })
 
-test('запись: преднапряжённый элемент — «Rc transf.» в строку 7, «Rc decofr.» той же строки не берётся', async () => {
+test('результат в фишу: преднапряжённый элемент — «Rc transf.» в строку 7, «Rc decofr.» той же строки не берётся', async () => {
   const f = await workspace({ kind: 'prec', oneRun: true, code: '210-C2a', serie: '3', cast: '23/11/2026' })
-  const { code, summary, text } = await write(f, f.latest, f.signature)
-  assert.equal(code, 0, text)
-  assert.equal(summary.verified, true)
-  assert.deepEqual(summary.betsy, {
-    report: 'Betsy_report.docx', element: '210-C2a', serie: '3', cast: '23/11/2026', reportRow: 7, column: 'Rc transf.',
+  const { lab, error, text } = await write(f, f.signature)
+  assert.equal(error, null, text)
+  assert.deepEqual(lab, {
+    element: '210-C2a', cast: '23/11/2026', reportRow: 7, column: 'Rc transf.',
     row: 12, value: '52.4', bulletin: '1201B', date: '20.11.2026', signature: 'laborator.png', others: 0,
   })
   assert.match(text, /Фиша Prec: результат лаборатории — «Rc transf\.» в строку 7/)
-  assert.match(text, /Rc transf\. \/ Nr\.bul\. \/ Data — колонки L–N/)
+  assert.match(text, /Rc transf\. — колонка J \(прочность, Nr\.bul\. и Data в одной ячейке\)/)
   assert.deepEqual((await open(f.latest)).lab, { row: 7, value: '52.4', date: '20/11/2026', signed: true })
 })
 
-test('«Rc transf.» ещё не разделена: армированный пишется, преднапряжённый — нет (нужна миграция)', async () => {
-  const armat = await workspace({}, false)
-  const ok = await write(armat, armat.latest, armat.signature)
-  assert.equal(ok.code, 0, ok.text)
-  assert.equal(ok.summary.betsy?.value, '35.0')
-  const prec = await workspace({ kind: 'prec', code: '210-C2a', serie: '3', cast: '23/11/2026' }, false)
-  const before = fs.readFileSync(prec.latest)
-  const no = await write(prec, prec.latest, prec.signature)
-  assert.equal(no.code, 1)
-  assert.equal(no.summary.error?.code, 'laborator.notSplit')
-  assert.deepEqual(fs.readFileSync(prec.latest), before)
+test('таблица лаборатории .xls (Excel 97–2003): армированный и преднапряжённый элементы — как из .xlsx, копия — .xls', async () => {
+  const armat = await workspace({}, 'xls')
+  const ok = await write(armat, armat.signature)
+  assert.equal(ok.error, null, ok.text)
+  assert.deepEqual([ok.lab?.row, ok.lab?.value, ok.lab?.bulletin, ok.lab?.date], [11, '35.0', '1200B', '31.10.2026'])
+  assert.deepEqual(fs.readdirSync(path.join(armat.dir, 'backup', 'Laborator')), [`${STAMP}_Laborator.xls`])
+  const prec = await workspace({ kind: 'prec', code: '210-C2a', serie: '3', cast: '23/11/2026' }, 'xls')
+  const transf = await write(prec, prec.signature)
+  assert.equal(transf.error, null, transf.text)
+  assert.deepEqual([transf.lab?.column, transf.lab?.row, transf.lab?.value, transf.lab?.date], ['Rc transf.', 12, '52.4', '20.11.2026'])
 })
 
-test('запись не выполняется: нет строки в таблице, рапорт открыт в Word', async () => {
+test('результат не записывается: нет строки в таблице, таблицы нет — причина, фиша как была', async () => {
   const f = await workspace({ cast: '20/11/2026' })
   const before = fs.readFileSync(f.latest)
-  const none = await write(f, f.reports, f.signature)
-  assert.equal(none.code, 1)
-  assert.deepEqual(none.summary.error, { code: 'betsy.noLabEntry', params: { code: 'PO08-TIP1', column: 'Rc decofr.', from: '17.11.2026', to: '20.11.2026' } })
+  const none = await write(f, f.signature)
+  assert.deepEqual(none.error, { code: 'betsy.noLabEntry', params: { code: 'PO08-TIP1', column: 'Rc decofr.', from: '17.11.2026', to: '20.11.2026' } })
   assert.deepEqual(fs.readFileSync(f.latest), before)
-
-  const g = await workspace()
-  fs.writeFileSync(path.join(g.reports, '~$tsy_report.docx'), '')
-  const opened = await write(g, g.reports, g.signature)
-  assert.equal(opened.code, 1)
-  assert.equal(opened.summary.error?.code, 'betsy.open')
+  const gone = path.join(f.dir, 'нет.xlsx')
+  assert.deepEqual((await write({ lab: gone, latest: f.latest }, f.signature)).error, { code: 'betsy.notFound', params: { path: gone } })
 })
 
-test('запись отменена до сохранения: рапорт не меняется, итог «Отменено»', async () => {
+test('сверка сохранённой фиши: другое значение, дата или пропавшая подпись — расхождение', async () => {
   const f = await workspace()
-  const before = fs.readFileSync(f.latest)
-  const cancel = new AbortController()
-  cancel.abort()
-  const { code, summary, text } = await write(f, f.reports, f.signature, cancel.signal)
-  assert.equal(code, ENGINE_EXIT.cancelled)
-  assert.equal(runOutcome(summary, code), 'cancelled')
-  assert.equal(summary.wrote, false)
-  assert.match(text, /Отменено оператором/)
-  assert.deepEqual(fs.readFileSync(f.latest), before)
+  await write(f, f.signature)
+  const saved = new Uint8Array(fs.readFileSync(f.latest))
+  const fill = { value: '35.0', date: '31/10/2026', signature: { png: png(40, 10), width: 40, height: 10 } }
+  assert.deepEqual(await LabResult.verify(saved, { row: 6, fill }), [])
+  assert.deepEqual((await LabResult.verify(saved, { row: 6, fill: { ...fill, value: '36.0', date: '01/11/2026' } })).map((m) => m.code), ['betsy.verifyValue', 'betsy.verifyDate'])
+  const unsigned = await workspace()
+  await write(unsigned)
+  assert.deepEqual((await LabResult.verify(new Uint8Array(fs.readFileSync(unsigned.latest)), { row: 6, fill })).map((m) => m.code), ['betsy.verifySignature'])
 })
 
-test('какой рапорт: директория — последний, вручную — сам файл; иначе — почему нет', async () => {
-  const f = await workspace()
-  assert.deepEqual(await resolveBetsyReport(f.reports, false), { file: f.latest })
-  assert.deepEqual(await resolveBetsyReport(f.old, true), { file: f.old })
-  assert.deepEqual(await resolveBetsyReport(f.old, false), { error: { code: 'check.betsyNotDir' } })
-  assert.deepEqual(await resolveBetsyReport(f.reports, true), { error: { code: 'check.betsyNotFile' } })
-  const nope = path.join(f.dir, 'nope')
-  assert.deepEqual(await resolveBetsyReport(nope, false), { error: { code: 'betsy.notFound', params: { path: nope } } })
-  const empty = path.join(f.dir, 'Empty')
-  fs.mkdirSync(empty)
-  fs.writeFileSync(path.join(empty, '~$tsy_report.docx'), '')
-  assert.deepEqual(await resolveBetsyReport(empty, false), { error: { code: 'betsy.noReports', params: { dir: empty } } })
-})
-
-test('параметры: --laborator --betsy <таблица> <рапорт|папка>', () => {
-  const o = parseEngineOptions(['--laborator', '--betsy', '--apply', '/t/Laborator.xlsx', '/r/Rapoarte'], {})
-  assert.equal(o.command, 'betsy-write')
-  assert.deepEqual(o.desk, { kind: 'laborator', file: '/t/Laborator.xlsx' })
-  assert.equal(o.betsyReport, '/r/Rapoarte')
-})
-
-test('настройки: директория и рапорт — свои у каждого места хранения, источник — по месту хранения рабочего места', () => {
+test('настройки: директория рапортов — своя у каждого места хранения, у рабочего места — по его месту хранения', () => {
   assert.deepEqual(parseSettings({}).betsy, DEFAULT_SETTINGS.betsy)
   const s: AppSettings = parseSettings({
     target: 'googleDrive',
-    desks: { laborator: { target: 'smb' } },
-    betsy: { manual: false, dirs: { local: '/l', smb: '/Volumes/Atelier/Betsy', googleDrive: '/g' }, files: { smb: '/Volumes/Atelier/Betsy/r.docx', local: 5 } },
+    desks: { calitate: { target: 'smb' } },
+    // прежние поля (рапорт вручную) не читаются
+    betsy: { manual: true, dirs: { local: '/l', smb: '/Volumes/Atelier/Betsy', googleDrive: '/g' }, files: { smb: '/Volumes/Atelier/Betsy/r.docx' } },
   })
-  assert.deepEqual(s.betsy.files, { local: '', smb: '/Volumes/Atelier/Betsy/r.docx', googleDrive: '' })
-  assert.equal(betsySource(s, 'laborator'), '/Volumes/Atelier/Betsy')
-  assert.equal(betsySource(s, 'atelier'), '/g')
-  assert.equal(betsySource({ ...s, betsy: { ...s.betsy, manual: true } }, 'laborator'), '/Volumes/Atelier/Betsy/r.docx')
+  assert.deepEqual(s.betsy, { dirs: { local: '/l', smb: '/Volumes/Atelier/Betsy', googleDrive: '/g' } })
+  assert.equal(betsyDir(s, 'calitate'), '/Volumes/Atelier/Betsy')
+  assert.equal(betsyDir(s, 'atelier'), '/g')
 })
 
-test('«Хранилище»: директория — её последний рапорт и элемент; рапорт вручную; файл вместо директории', async () => {
+test('«Хранилище»: директория рапортов — есть и пишется, сколько в ней рапортов; файл вместо директории', async () => {
   const f = await workspace()
   const settings = { getSnapshot: () => DEFAULT_SETTINGS }
   const storage = new StorageService(settings as never, null as never, null as never)
-  const dir = await storage.checkBetsy(f.reports, false)
-  assert.equal(dir.ok, true)
-  assert.deepEqual(dir.msg, { code: 'check.betsyLatest', params: { file: 'Betsy_report.docx', code: 'PO08-TIP1', serie: '628', cast: '03/11/2026' } })
-  assert.deepEqual((await storage.checkBetsy(f.old, true)).msg, { code: 'check.betsyReport', params: { file: 'A_old.docx', code: 'C2', serie: '628', cast: '03/11/2026' } })
-  assert.deepEqual((await storage.checkBetsy(f.old, false)).msg, { code: 'check.betsyNotDir' })
-  assert.deepEqual((await storage.checkBetsy(f.reports, true)).msg, { code: 'check.betsyNotFile' })
-  assert.deepEqual((await storage.checkBetsy(path.join(f.dir, 'nope'), false)).msg, { code: 'betsy.notFound', params: { path: path.join(f.dir, 'nope') } })
+  assert.deepEqual(await storage.checkBetsyDir(f.reports), { ok: true, msg: { code: 'check.betsyDirOk', params: { n: 1 } } })
+  assert.deepEqual((await storage.checkBetsyDir(f.latest)).msg, { code: 'check.betsyNotDir' })
+  assert.deepEqual((await storage.checkBetsyDir(path.join(f.dir, 'nope'))).msg, { code: 'betsy.notFound', params: { path: path.join(f.dir, 'nope') } })
+  assert.deepEqual((await storage.checkBetsyDir('')).msg, { code: 'check.noPath' })
 })
 
-test('«Запись» лаборатории: в рапорт идёт подпись лаборанта — не цеха и не контролёра', async () => {
-  const { SyncService } = await import('../src/host/SyncService')
-  const f = await workspace()
-  const settings = parseSettings({
-    workplace: 'laborator',
-    desks: { laborator: { target: 'local', files: { local: f.lab } } },
-    betsy: { dirs: { local: f.reports } },
-    signatures: { atelier: '/sig/atelier.png', laborator: '/sig/laborator.png', calitate: '/sig/calitate.png' },
-  })
-  let started: { args: string[]; env: Record<string, string> } | null = null
-  const runner = { runJson: async (args: string[], env: Record<string, string>) => ((started = { args, env }), { code: 0, err: '', json: null }), cancel: () => undefined }
-  const journal = { event: () => undefined, beginRun: () => ({ id: 1 }), finishRun: () => undefined }
-  const sync = new SyncService({ getSnapshot: () => settings } as never, journal as never, runner as never)
-  assert.deepEqual(await sync.writeBetsy(), { ok: true })
-  assert.deepEqual(started!.args, ['--laborator', '--betsy', '--apply', f.lab, f.latest])
-  assert.equal(started!.env.SIGNATURE, '/sig/laborator.png')
-  assert.equal(started!.env.SIGNATURE_ATELIER, undefined)
-  // движок: SIGNATURE — подпись записи; подпись цеха (для фиши контроля качества) — отдельно
-  const o = parseEngineOptions(['--calitate', '--print', '/r'], { SIGNATURE: '/sig/calitate.png', SIGNATURE_ATELIER: '/sig/atelier.png' })
-  assert.deepEqual([o.signature, o.atelierSignature], ['/sig/calitate.png', '/sig/atelier.png'])
+test('подписи для движка: печать — технолога, цеха и лаборанта; чтение таблицы лаборатории — лаборанта', () => {
+  const env = { SIGNATURE: '/sig/calitate.png', SIGNATURE_ATELIER: '/sig/atelier.png', SIGNATURE_LAB: '/sig/laborator.png' }
+  const o = parseEngineOptions(['--print', '--apply', '/r', '/t/Laborator.xlsx'], env)
+  assert.equal(o.command, 'betsy-print')
+  assert.deepEqual([o.betsyDir, o.lab], ['/r', '/t/Laborator.xlsx'])
+  assert.deepEqual([o.signature, o.atelierSignature, o.labSignature], ['/sig/calitate.png', '/sig/atelier.png', '/sig/laborator.png'])
+  assert.equal(parseEngineOptions(['--print', '--apply', '/r'], {}).lab, '', 'таблица лаборатории необязательна')
 })
 
 test('«Запись» у цеха пока не настроена, у качества вне Windows — ошибка: движок не запускается', async () => {
@@ -434,12 +355,11 @@ test('«Запись» у цеха пока не настроена, у каче
   }
 })
 
-test('запись: окно по рабочим дням — «Data» в среду подходит к «TURNAT LA» в понедельник (5 календарных дней)', async () => {
+test('результат в фишу: окно по рабочим дням — «Data» в среду подходит к «TURNAT LA» в понедельник (5 календарных дней)', async () => {
   const f = await workspace({ serie: '', cast: '02/11/2026' })
-  const { code, summary, text } = await write(f, f.latest)
-  assert.equal(code, 0)
+  const { lab, text } = await write(f)
   // подходят строка 11 (сб 31.10) и строка 6 (ср 28.10); строка 8 (вт 03.11) — позже «TURNAT LA»
-  assert.equal(summary.betsy?.row, 11)
-  assert.equal(summary.betsy?.others, 1)
+  assert.equal(lab?.row, 11)
+  assert.equal(lab?.others, 1)
   assert.match(text, /\(1\): 6 /)
 })

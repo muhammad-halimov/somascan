@@ -328,7 +328,7 @@ test('параметры не заданы — ошибка параметров
   }
   assert.deepEqual(await usage(['--bridge', 'copy.xlsx']), { code: ENGINE_EXIT.error, error: 'error.bridgeUsage', text: '' })
   assert.deepEqual(await usage(['--laborator', 'L.xlsx']), { code: ENGINE_EXIT.error, error: 'error.labUsage', text: '' }, 'без --migrate / --read')
-  assert.deepEqual(await usage(['--calitate', '--print']), { code: ENGINE_EXIT.error, error: 'error.betsyPrintUsage', text: '' })
-  assert.deepEqual(await usage(['--restore', '--calitate', 'Q.xlsx']), { code: ENGINE_EXIT.error, error: 'error.usage', text: '' })
+  assert.deepEqual(await usage(['--print']), { code: ENGINE_EXIT.error, error: 'error.betsyPrintUsage', text: '' })
+  assert.deepEqual(await usage(['--restore', '--laborator']), { code: ENGINE_EXIT.error, error: 'error.labUsage', text: '' }, 'откат таблицы лаборатории — без таблицы')
   assert.equal((await usage(['C.xlsx'])).error, 'error.usage')
 })

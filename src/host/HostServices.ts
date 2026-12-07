@@ -4,7 +4,7 @@
  *   SettingsStore    настройки (`state.json`)          → окно, трей
  *   Journal          события и прогоны (`log.txt`)     → окно, трей
  *   SyncService      прогоны движка и их состояние     → окно, трей
- *   ConsumWatcher    слежение рабочего места (Consum цеха, таблица лаборатории, просмотр Betsy у качества)
+ *   ConsumWatcher    слежение рабочего места (Consum цеха, просмотр Betsy у качества)
  *   BetsyObserver    просмотр Betsy: выделение на доске — в журнал (контроль качества, «Старт»)
  *   EngineRunner     запуск движка
  *   LinksService     вкладка «Связи»: чтение связей, ручные привязки (`links.json`)
@@ -16,12 +16,12 @@
  *
  * Зависимости передаются конструкторам (службы создаются в таком порядке, что нужные уже есть); после создания
  * (`wire`) задаются только взаимные связи: язык журнала ↔ настройки, пути копии Google Drive ↔ настройки,
- * внеочередная проверка моста ↔ слежение, окно ↔ трей.
+ * внеочередная проверка моста ↔ слежение, «Запись» ↔ слежение (уступает ей), окно ↔ трей.
  */
 import { app, shell } from 'electron'
 import { message, type MessageCode, type MessageParam } from '@/shared/messages'
 import { IPC, type ActionResult } from '@/shared/protocol'
-import { betsyManual, betsySource, canPrintBetsy, canWriteBetsy, isBetsyOutput } from '@/shared/settings'
+import { betsyDir, canPrintBetsy, canWriteBetsy, usesBetsy } from '@/shared/settings'
 import { BetsyObserver } from './BetsyObserver'
 import { AppPaths } from './AppPaths'
 import { ConsumWatcher } from './ConsumWatcher'
@@ -65,25 +65,30 @@ export class HostServices {
   })
 
   /**
-   * «Запись» (окно, трей): у лаборатории и контроля качества — после подтверждения в окне системы (что и куда
-   * пишется); рапорт не задан, «Записи» у рабочего места нет или печать из Betsy здесь невозможна (`canPrintBetsy`) —
-   * сразу (причина — в журнале). Окно на время печати из Betsy убирает сам прогон (`SyncService`).
+   * «Запись» (окно, трей): у контроля качества — печать фиши из Betsy после подтверждения в окне системы (куда ляжет
+   * фиша); директория не задана, «Записи» у рабочего места нет или печать из Betsy здесь невозможна
+   * (`canPrintBetsy`) — сразу (причина — в журнале). Окно на время печати убирает сам прогон (`SyncService`).
+   * Пока оператор читает вопрос о печати, её движок уже запущен и готовится (`SyncService.warmPrint`): после «Да»
+   * печать начинается сразу, после отказа запасной движок закрывается.
    */
   async writeBetsy(): Promise<ActionResult> {
     const s = this.settings.getSnapshot()
-    const source = betsySource(s)
-    const print = isBetsyOutput(s.workplace)
+    const dir = betsyDir(s)
     const text = (code: MessageCode, params?: Record<string, MessageParam>) => this.settings.text(message(code, params))
-    if (canWriteBetsy(s.workplace) && source && (!print || canPrintBetsy(process.platform))) {
+    if (!canWriteBetsy(s.workplace) || !dir || !canPrintBetsy(process.platform)) return this.sync.writeBetsy()
+    this.sync.warmPrint()
+    try {
       const ok = await confirmBox(this.window.win, {
-        title: text(print ? 'confirm.printTitle' : 'confirm.labTitle'),
-        message: text(print ? 'confirm.print' : betsyManual(s) ? 'confirm.labFile' : 'confirm.labDir', { path: source }),
-        ok: text(print ? 'confirm.printOk' : 'confirm.labOk'),
+        title: text('confirm.printTitle'),
+        message: text('confirm.print', { path: dir }),
+        ok: text('confirm.printOk'),
         cancel: text('tray.cancel'),
       })
-      if (!ok) return { ok: false }
+      return ok ? await this.sync.writeBetsy() : { ok: false }
+    } finally {
+      // не взят печатью (отказ, снята с очереди, не началась) — закрывается; взят — закрывать нечего
+      this.sync.dropWarm()
     }
-    return this.sync.writeBetsy()
   }
 
   /** Окно — на передний план поверх браузера (после входа в Google): в macOS программу нужно ещё и активировать. */
@@ -92,20 +97,24 @@ export class HostServices {
     if (process.platform === 'darwin') app.focus({ steal: true })
   }
 
+  /**
+   * Контроль качества в Windows: драйвер окон поднимается заранее (первый раз — сборка, до минуты) и ждёт «Старт»
+   * (`BetsyObserver.prepare`). При запуске программы — когда окно загрузилось, чтобы не спорить с ним за компьютер.
+   */
+  prepareBetsy(): void {
+    if (usesBetsy(this.settings.getSnapshot().workplace)) this.betsy.prepare()
+  }
+
   /** Задаёт взаимные связи служб и связывает изменения состояния с окном и треем. */
   wire(): void {
     this.journal.language = () => this.settings.getSnapshot().language
     this.settings.resolveDrive = (folder, names) => this.drive.mirror.resolve(folder, names)
     this.bridge.wake = () => this.watcher.wake()
+    this.sync.yieldToWrite = () => this.watcher.yieldToWrite()
     this.window.hasTray = () => this.tray.exists
     this.window.onVisibilityChange = () => this.tray.refresh()
-    // контроль качества в Windows: драйвер окон собирается заранее (первый раз — до минуты), «Запись» его не ждёт
-    const prepareBetsy = () => {
-      if (isBetsyOutput(this.settings.getSnapshot().workplace)) this.betsy.prepare()
-    }
-    prepareBetsy()
     this.settings.subscribe(() => {
-      prepareBetsy()
+      this.prepareBetsy()
       this.window.send(IPC.settings, this.settings.publicSettings())
       this.tray.refresh()
       this.bridge.refreshBell()

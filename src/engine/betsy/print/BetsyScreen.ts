@@ -6,7 +6,11 @@
  *   паузы      доля пауз оператора (`SPEED`): Betsy не успевает за мгновенными кликами. Отмена печати проверяется
  *              в паузах; то, что доводится до конца и при отмене (уборка окон, всё после «Save»), — `uninterrupted`;
  *   прокрутка  Betsy при прокрутке подвисает на несколько секунд: после щелчка по полосе прокрутки ждём, пока видимое
- *              сменится (до `WAIT.scroll`); не сменилось — ошибка, а не «конец таблицы».
+ *              сменится (до `WAIT.scroll`); не сменилось — ошибка, а не «конец таблицы»;
+ *   обзор      Betsy отвечает на каждый запрос детей элемента 10–15 мс, а поиск вширь опрашивает каждую кнопку и пункт
+ *              меню: три поиска (строка состояния, доска, кнопка Print) — три обхода по ~60 запросов. Обзор (`survey`) —
+ *              один обход только по элементам со своим окном Windows (~20 запросов): всё, что он видел, запоминается
+ *              до смены окна Betsy, и эти три элемента берутся из него; чего в обзоре нет — ищется, как прежде.
  */
 import { message, MessageError, type Message } from '@/shared/messages'
 import { throwIfCancelled } from '../../Cancel'
@@ -25,6 +29,11 @@ export interface Page<T> {
   key: string
   value: T
 }
+
+/** Элемент виден: не меньше стольких пикселей в ширину и в высоту (как `visible` у драйвера). */
+const SHOWN_PX = 3
+/** Виден ли элемент с таким местом (у свёрнутого окна мест нет). */
+export const shown = (r: Rect) => sized(r, SHOWN_PX)
 
 /** Главное окно Betsy: окно, процесс, корневой элемент. */
 interface MainWindow {
@@ -56,6 +65,8 @@ export class BetsyScreen {
   /** Отмена печати: проверяется в паузах (`pause`). */
   private readonly signal: AbortSignal | undefined
   private main: MainWindow | null = null
+  /** Обзор главного окна (`survey`) или `null` — ещё не делался (окно сменилось, драйвер забыл элементы). */
+  private seen: Promise<UiElement[]> | null = null
   /** Идёт то, что доводится до конца и при отмене (`uninterrupted`): паузы отмену не проверяют. */
   private holding = 0
 
@@ -122,7 +133,47 @@ export class BetsyScreen {
     if (el === null) throw fail(message('betsyPrint.notRunning'))
     const changed = this.main?.h !== found.h
     this.main = { h: found.h, pid: found.pid, el }
+    if (changed) this.forgetSurvey()
     return { title: found.title, pid: found.pid, changed }
+  }
+
+  /** Забывает обзор главного окна: окно сменилось или драйвер забыл найденные элементы. */
+  forgetSurvey(): void {
+    this.seen = null
+  }
+
+  /** Есть ли уже обзор главного окна (сделан раньше — мог устареть). */
+  get surveyed(): boolean {
+    return this.seen !== null
+  }
+
+  /**
+   * Обзор главного окна: всё, что лежит прямо в элементах со своим окном Windows (панели, полосы инструментов, строка
+   * состояния), не заходя в таблицы, — одним обходом на всё время работы с этим окном. Не вышло — пусто
+   * (и в следующий раз заново): нужное найдётся обычным поиском.
+   */
+  survey(): Promise<UiElement[]> {
+    if (!this.seen) {
+      const started = Date.now()
+      const walk = this.driver.find(this.window.el, { prune: MAIN.containers, windowed: true }).then(
+        (found) => {
+          this.log.detail(`обзор окна Betsy: элементов ${found.length} (${Date.now() - started} мс)`)
+          return found
+        },
+        (e: unknown) => {
+          if (!(e instanceof WinDriverError) || !this.driver.alive) throw e
+          if (this.seen === walk) this.seen = null
+          return []
+        },
+      )
+      this.seen = walk
+    }
+    return this.seen
+  }
+
+  /** Свёрнуто ли главное окно (места элементов тогда ни о чём не говорят). */
+  async minimized(): Promise<boolean> {
+    return !sized(await this.mainRect(), MAIN.minSize)
   }
 
   /** Betsy — на передний план. @returns Вышел ли вперёд. */
@@ -152,7 +203,7 @@ export class BetsyScreen {
     return this.until(async () => {
       const all = await this.windows()
       if (beatMs && Date.now() > beat) {
-        this.log.detail(`…жду. Окна Betsy: ${all.map((w) => `«${w.title}» [${w.cls}]`).join(', ')}`)
+        this.log.detail(`…ожидание. Окна Betsy: ${all.map((w) => `«${w.title}» [${w.cls}]`).join(', ')}`)
         beat = Date.now() + beatMs
       }
       return all.find(match) ?? null
@@ -178,6 +229,14 @@ export class BetsyScreen {
       if (id !== null) roots.push(id)
     }
     return roots
+  }
+
+  /**
+   * Места других окон Betsy над областью: всплывающих (подсказка, меню) и их теней — тень шире подсказки и тоже
+   * меняет картинку под собой.
+   */
+  async overlays(area: Rect): Promise<Rect[]> {
+    return (await this.windows()).filter((w) => w.h !== this.window.h && overlaps(w.rect, area)).map((w) => w.rect)
   }
 
   /** Лежит ли над областью всплывающее окно Betsy (подсказка, меню). */
@@ -207,12 +266,38 @@ export class BetsyScreen {
   }
 
   /**
-   * Элемент главного окна: сначала вширь, не заходя в большие контейнеры (`MAIN.containers`) — быстро; не нашёлся —
-   * по всем потомкам.
+   * Элемент главного окна: из обзора (`survey`; из одноимённых — тот, что был виден); нет в нём — вширь, не заходя
+   * в большие контейнеры (`MAIN.containers`); не нашёлся — по всем потомкам. Место элемента из обзора — на время
+   * обзора: где элемент сейчас — `placed`.
+   * @param visible Только видимый.
    */
-  async inMain(query: UiQuery): Promise<UiElement | null> {
+  async inMain(query: Pick<UiQuery, 'type' | 'name' | 'aid'>, visible = false): Promise<UiElement | null> {
     const { el } = this.window
-    return (await this.first(el, { ...query, prune: MAIN.containers })) ?? (await this.first(el, query))
+    const matches = (e: UiElement) => (query.type === undefined || e.type === query.type) && (query.name === undefined || e.name === query.name) && (query.aid === undefined || e.aid === query.aid)
+    const seen = (await this.survey()).filter(matches)
+    const known = seen.find((e) => shown(e.rect)) ?? (visible ? undefined : seen[0])
+    if (known) return known
+    const found = (await this.first(el, { ...query, visible, prune: MAIN.containers })) ?? (await this.first(el, { ...query, visible }))
+    // обзор элемента не видел, а поиск нашёл: обзор неполон (Betsy не ответил на запрос части окна) — в следующий раз заново
+    if (found) this.forgetSurvey()
+    return found
+  }
+
+  /**
+   * Элемент главного окна с его местом сейчас. Известный (`known`: найден раньше) или взятый из обзора — его место
+   * читается заново одним запросом: окно могли развернуть или сдвинуть (у свёрнутого окна место пустое — см. `shown`).
+   * Элемента уже нет (Betsy пересоздал окно доски) — обзор забывается, элемент ищется заново.
+   */
+  async placed(known: UiElement | null, query: Pick<UiQuery, 'type' | 'name' | 'aid'>): Promise<UiElement | null> {
+    const el = known ?? (await this.inMain(query))
+    if (!el) return null
+    const rect = await this.driver.rect(el.id).catch((e: unknown) => {
+      if (!(e instanceof WinDriverError) || !this.driver.alive) throw e
+      return null
+    })
+    if (rect) return { ...el, rect }
+    this.forgetSurvey()
+    return this.inMain(query)
   }
 
   /** Первый элемент под `root` или `null`. */
@@ -279,9 +364,12 @@ export class BetsyScreen {
    * Где щёлкать кнопку полосы прокрутки таблицы («Page Down», «Page Up») или `null` — её нет (листать некуда).
    * Кнопка — промежуток между ползунком и стрелкой, он сжимается по мере прокрутки: щелчок — у неподвижного края
    * (у «Page Down» — нижнего, у «Page Up» — верхнего), у узкого промежутка — посередине.
+   * Полосы прокрутки — свои окна Windows внутри таблицы: их кнопки читаются вширь только по таким окнам (3 запроса),
+   * не обходя все ячейки таблицы; кнопок так не видно вовсе — поиск по всем потомкам, как прежде.
    */
-  private async scrollPoint(table: UiElement, button: string): Promise<[number, number] | null> {
-    const el = await this.first(table.id, { type: 'Button', name: button, visible: true })
+  async scrollPoint(table: UiElement, button: string): Promise<[number, number] | null> {
+    const bars = await this.driver.find(table.id, { type: 'Button', prune: MAIN.containers, windowed: true })
+    const el = bars.length ? (bars.find((b) => b.name === button && shown(b.rect)) ?? null) : await this.first(table.id, { type: 'Button', name: button, visible: true })
     if (!el) return null
     const edge = Math.min(OFFSETS.scrollEdge, Math.floor((el.rect[3] - el.rect[1]) / 2))
     return [midX(el.rect), button === BUTTONS.pageDown ? el.rect[3] - edge : el.rect[1] + edge]
@@ -292,12 +380,18 @@ export class BetsyScreen {
    * на несколько секунд — видимое опрашивается до `WAIT.scroll`, следующий щелчок — только после смены.
    * @param name Таблица для ошибки: «Planning Board», «Reinforcement Order», «Label-Layout».
    * @param key Ключ видимого сейчас; `read` — видимое и его ключ.
+   * @param parked Курсор уже стоит на кнопке, щелчка ещё не было: что сделать в этот миг (доска снимает спокойную
+   *   картинку — после неё до щелчка курсор не двигается, и изменить картинку может только сама прокрутка).
    * @returns Видимое после прокрутки; `null` — кнопки нет, листать некуда.
    * @throws {MessageError} Betsy не перелистнул за `WAIT.scroll` (`betsyPrint.scrollStuck`).
    */
-  async scroll<T>(table: UiElement, button: string, name: string, key: string, read: () => Promise<Page<T>>): Promise<Page<T> | null> {
+  async scroll<T>(table: UiElement, button: string, name: string, key: string, read: () => Promise<Page<T>>, parked?: () => Promise<void>): Promise<Page<T> | null> {
     const at = await this.scrollPoint(table, button)
     if (!at) return null
+    if (parked) {
+      await this.driver.move(...at)
+      await parked()
+    }
     const started = Date.now()
     await this.clickAt(at, `${name}: ${button}`)
     const moved = await this.until(async () => {

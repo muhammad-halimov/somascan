@@ -124,11 +124,6 @@ export function parseReportDate(text: string): Date | null {
 /** Похоже ли имя на рапорт: `.docx`, не замок Word (`~$…`) и не скрытый файл. */
 export const isReportName = (name: string): boolean => /\.docx$/i.test(name) && !name.startsWith('~$') && !name.startsWith('.')
 
-/** Последний из рапортов папки (`isReportName`): самый новый по времени изменения, при равном — по имени. */
-export function latestReport(reports: ReadonlyArray<{ name: string; mtimeMs: number }>): string | null {
-  return [...reports].sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))[0]?.name ?? null
-}
-
 /** Рапорт Betsy. */
 export class BetsyReport {
   /** Вид фиши: армированный или преднапряжённый элемент. */

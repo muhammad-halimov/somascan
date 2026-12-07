@@ -6,8 +6,6 @@ import { MAC_VOLUMES, uncPath, type AppSettings, type SmbSettings, type StorageT
 
 /** Пример директории рапортов Betsy в подсказке пути. */
 export const BETSY_DIR = 'Betsy'
-/** Пример рапорта Betsy в подсказке пути. */
-export const BETSY_REPORT = 'Betsy_report.docx'
 
 /** Пример сервера в путях, пока он не задан. */
 const EXAMPLE_HOST = 'server'

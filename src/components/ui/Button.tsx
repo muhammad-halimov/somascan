@@ -1,6 +1,6 @@
 /**
- * Кнопки: с текстом и необязательной иконкой (текстовая, тональная, «Войти через Google») и кнопка замка,
- * которая защищает поле или настройку от случайной правки.
+ * Кнопки: с текстом и необязательной иконкой (текстовая, тональная, «Войти через Google»), круглая кнопка-значок
+ * без подписи и кнопка замка, которая защищает поле или настройку от случайной правки.
  */
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { LockIcon, LockOpenIcon } from '@/components/icons/Icons'
@@ -40,11 +40,28 @@ export function Button({ variant = 'text', icon, busy = false, disabled, classNa
   )
 }
 
-/** Кнопка замка: закрытый замок защищает поле или настройку от случайной правки, открытый — акцентный. */
-export function LockButton({ locked, onToggle, label }: { locked: boolean; onToggle: () => void; label: string }) {
+/** Свойства `IconButton`. */
+export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'title' | 'children'> {
+  /** Иконка. */
+  icon: ReactNode
+  /** Название действия: всплывающая подсказка и доступное имя (подписи у кнопки нет). */
+  label: string
+  /** Цвет при наведении: `danger` — удаление, `accent` — остальное. */
+  tone?: 'danger' | 'accent'
+  /** Действие выполняется: кнопка недоступна, иконка вращается. */
+  busy?: boolean
+}
+
+/** Круглая кнопка-значок без подписи: название — во всплывающей подсказке. */
+export function IconButton({ icon, label, tone = 'accent', busy = false, disabled, className = '', ...rest }: IconButtonProps) {
   return (
-    <button type="button" className={`icon-btn lock-btn${locked ? '' : ' is-open'}`} aria-label={label} title={label} aria-pressed={!locked} onClick={onToggle}>
-      {locked ? <LockIcon /> : <LockOpenIcon />}
+    <button type="button" className={`icon-btn is-${tone}${className ? ` ${className}` : ''}`} aria-label={label} title={label} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
+      {icon}
     </button>
   )
+}
+
+/** Кнопка замка: закрытый замок защищает поле или настройку от случайной правки, открытый — акцентный. */
+export function LockButton({ locked, onToggle, label }: { locked: boolean; onToggle: () => void; label: string }) {
+  return <IconButton className={`lock-btn${locked ? '' : ' is-open'}`} icon={locked ? <LockIcon /> : <LockOpenIcon />} label={label} aria-pressed={!locked} onClick={onToggle} />
 }

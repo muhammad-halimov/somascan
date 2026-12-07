@@ -5,7 +5,7 @@
  * события главного процесса — подписки `on*`. Тексты передаются кодами (`Message`), окно переводит их само.
  */
 import type { Message } from './messages'
-import type { AppSettings, FileKind, SettingsPatch, Workplace } from './settings'
+import type { AppSettings, FileKind, SettingsPatch, Signature } from './settings'
 
 /** Имя программы (`app.setName`): меню и подсказка трея, страница после входа в Google. */
 export const APP_NAME = 'Somasync'
@@ -32,7 +32,6 @@ export const IPC = {
   pickSignature: 'signature:pick',
   removeSignature: 'signature:remove',
   pickBetsy: 'betsy:pick',
-  checkBetsy: 'betsy:check',
   checkBetsyDir: 'betsy:checkDir',
   writeBetsy: 'betsy:write',
   cancelWrite: 'betsy:cancel',
@@ -73,26 +72,36 @@ export const ENGINE_EXIT = {
 export const ENGINE_CANCEL = 'cancel'
 
 /**
- * Флаги командной строки движка (разбор — `engine/EngineOptions`): команда, запись и рабочее место с одной
- * таблицей (`--laborator`, `--calitate` — по имени рабочего места).
+ * Запасной запуск (`ENGINE_FLAG.standby`): строка в stdin движка — «начинай» — и строка в его stdout — «начал»
+ * (главный процесс знает, что движок жив и принял прогон; в журнал она не идёт).
+ */
+export const ENGINE_GO = 'go'
+export const ENGINE_GO_ACK = '@@go'
+
+/**
+ * Флаги командной строки движка (разбор — `engine/EngineOptions`): команда, запись и таблица лаборатории
+ * (`--laborator`: её чтение и откат).
  */
 export const ENGINE_FLAG = {
   /** Записывать в файлы (иначе только план). */
   apply: '--apply',
-  /** Цех: только привязать существующие блоки; лаборатория: миграция таблицы. */
+  /** Цех: только привязать существующие блоки; таблица лаборатории: её миграция. */
   migrate: '--migrate',
   scan: '--scan',
   createSheets: '--create-sheets',
   restore: '--restore',
   bridge: '--bridge',
-  /** Лаборатория: последняя запись таблицы — в итог. */
+  /** Таблица лаборатории: последняя запись — в итог. */
   read: '--read',
-  /** Лаборатория: результат — в рапорт Betsy. */
-  betsy: '--betsy',
-  /** Контроль качества: печать фиши из Betsy. */
+  /** Контроль качества: печать фиши из Betsy (с подписями и результатом лаборатории). */
   print: '--print',
+  /**
+   * Запасной запуск: движок запущен заранее (оператор ещё подтверждает запись), готовится — печать из Betsy находит
+   * окно и элементы Betsy, только читая, — и ничего не меняет, пока не придёт `ENGINE_GO`.
+   */
+  standby: '--standby',
+  /** Команда — о таблице лаборатории: её миграция, чтение или откат. */
   laborator: '--laborator',
-  calitate: '--calitate',
 } as const
 
 /** Переменные окружения движка: их задаёт главный процесс (`host/EngineRunner`), разбирает `engine/EngineOptions`. */
@@ -115,28 +124,35 @@ export const ENGINE_ENV = {
   jsonOut: 'JSON_OUT',
   /** «0» — писать и в файлы, открытые в редакторе. */
   guardOpenFiles: 'GUARD_OPEN_FILES',
-  /** Подпись рабочего места (PNG). */
+  /** Подпись (PNG): при печати фиши — технолога, при чтении таблицы лаборатории — лаборанта. */
   signature: 'SIGNATURE',
   /** Подпись цеха (PNG) для фиши из Betsy. */
   atelierSignature: 'SIGNATURE_ATELIER',
+  /** Подпись лаборанта (PNG) для фиши из Betsy: в строку результата лаборатории. */
+  labSignature: 'SIGNATURE_LAB',
 } as const
 
-/** Прогоны, которые можно отменить («Запись» нажата ещё раз): запись в рапорт Betsy и печать из Betsy. */
-export const CANCELLABLE_RUNS = ['betsy', 'betsyPrint', 'betsyPrintPlan'] as const satisfies readonly RunTrigger[]
+/**
+ * «Запись» рабочего места (кнопка «Запись», трей) — печать фиши из Betsy. У неё три свойства, и спрашивают о них
+ * порознь: она первая в очереди прогонов (`isWriteRun`: идёт другой прогон — ждёт его конца, `RunState.queued`,
+ * и ничего другого между ними не начинается; слежение ей уступает), её можно отменить (`isCancellable`: «Запись»
+ * ещё раз, Esc) и она работает с окнами Betsy мышью и клавиатурой (`drivesBetsy`).
+ */
+export const WRITE_RUNS = ['betsyPrint'] as const satisfies readonly RunTrigger[]
 
-/** Прогоны, которые работают с окнами Betsy мышью и клавиатурой: печать фиши и демонстрационная печать. */
-export const BETSY_UI_RUNS = ['betsyPrint', 'betsyPrintPlan'] as const satisfies readonly RunTrigger[]
+/** «Запись» ли это рабочего места (`WRITE_RUNS`). */
+export const isWriteRun = (trigger: RunTrigger | null): boolean => (WRITE_RUNS as readonly (RunTrigger | null)[]).includes(trigger)
 
 /** Работает ли прогон с окнами Betsy (окно Somasync убирается, звуки записи). */
-export const drivesBetsy = (trigger: RunTrigger | null): boolean => (BETSY_UI_RUNS as readonly (RunTrigger | null)[]).includes(trigger)
+export const drivesBetsy = isWriteRun
 
 /** Можно ли отменить прогон. */
-export const isCancellable = (busy: RunTrigger | null): boolean => (CANCELLABLE_RUNS as readonly (RunTrigger | null)[]).includes(busy)
+export const isCancellable = isWriteRun
 
 // ── Прогоны ─────────────────────────────────────────────────────────────────
 
 /** Что запустило прогон (подпись в журнале и в трее: `messages.trigger.*`). */
-export type RunTrigger = 'first' | 'changed' | 'tableChanged' | 'retry' | 'plan' | 'write' | 'migratePlan' | 'migrateWrite' | 'createSheets' | 'restore' | 'bridge' | 'betsy' | 'betsyPrint' | 'betsyPrintPlan'
+export type RunTrigger = 'first' | 'resume' | 'changed' | 'retry' | 'plan' | 'write' | 'migratePlan' | 'migrateWrite' | 'createSheets' | 'restore' | 'bridge' | 'betsyPrint'
 
 /** Что слушать в Firestore: документ канала копии Probe (`somascan-bells/<канал>`). */
 export interface BellConfig {
@@ -175,11 +191,13 @@ export interface RunState {
   pending: string[]
   /** Отмена прогона запрошена (`isCancellable`), он ещё завершается. */
   cancelling: boolean
+  /** «Запись» (`isWriteRun`), которая ждёт конца текущего прогона (`busy`) и начнётся сразу после него, или `null`. */
+  queued: RunTrigger | null
   bridge: BridgeState
 }
 
 /** Состояние до первого прогона: слежение остановлено, мост с телефонами ещё не сверялся. */
-export const IDLE_RUN_STATE: RunState = { status: 'idle', busy: null, nextCheckAt: null, lastCheckAt: null, lastRunAt: null, pending: [], cancelling: false, bridge: { syncedAt: null, waiting: false, problem: null, bell: null, bellError: null } }
+export const IDLE_RUN_STATE: RunState = { status: 'idle', busy: null, nextCheckAt: null, lastCheckAt: null, lastRunAt: null, pending: [], cancelling: false, queued: null, bridge: { syncedAt: null, waiting: false, problem: null, bell: null, bellError: null } }
 
 /** Блок Sarjele в итоге прогона. */
 export interface SummaryBlock {
@@ -243,17 +261,10 @@ export interface SummaryBridged {
   item: number | null
 }
 
-/** Колонка таблицы лаборатории, разделённая миграцией на прочность, «Nr.bul.» и «Data». */
-export interface SummaryLabSplit {
-  /** Название: «Rc decofr.», «Rc transf.», «Rc 28 zile». */
-  column: string
-  /** Сколько ячеек разделено. */
-  cells: number
-}
-
 /**
- * Последняя запись таблицы лаборатории (чтение при слежении): «Rc decofr.», «Nr.bul.», «Data» — как в ячейках
- * (дата — «09.01.2026»), пустое поле — `null` — и подпись лаборанта.
+ * Последняя запись таблицы лаборатории («Расширенные → Прочитать таблицу»): прочность, «Nr.bul.» и «Data» из ячейки
+ * «Rc decofr.» (дата — «09.01.2026»; нет части — `null`, неразобранная ячейка — её текст в прочности) и подпись
+ * лаборанта.
  */
 export interface SummaryLabEntry {
   /** Строка таблицы. */
@@ -270,17 +281,14 @@ export interface SummaryLabEntry {
 }
 
 /**
- * Запись в рапорт Betsy (кнопка «Запись», у лаборатории): элемент рапорта, его строка в таблице лаборатории
- * и что записано в строку результата рапорта. Даты — как в таблице лаборатории («03.11.2026»).
+ * Результат лаборатории в фише (печать из Betsy): строка элемента фиши в таблице лаборатории и что записано
+ * в строку результата фиши. Даты — как в таблице лаборатории («03.11.2026»).
  */
-export interface SummaryBetsy {
-  /** Рапорт (имя файла). */
-  report: string
-  /** «COD ELEMENT», «Serie» (пусто — нет) и «TURNAT LA» рапорта. */
+export interface SummaryFisaLab {
+  /** «COD ELEMENT» и «TURNAT LA» фиши: по ним найдена строка таблицы. */
   element: string
-  serie: string
   cast: string
-  /** Строка рапорта: 6 у армированного элемента, 7 у преднапряжённого. */
+  /** Строка фиши: 6 у армированного элемента, 7 у преднапряжённого. */
   reportRow: number
   /** Колонка результата в таблице лаборатории: «Rc decofr.» или «Rc transf.». */
   column: string
@@ -290,7 +298,7 @@ export interface SummaryBetsy {
   value: string
   bulletin: string
   date: string
-  /** Подпись лаборанта (имя файла) или `null` — не выбрана, рапорт записан без неё. */
+  /** Подпись лаборанта (имя файла) или `null` — не выбрана, результат записан без неё. */
   signature: string | null
   /** Сколько ещё строк подходило (взята лучшая, см. `engine/laborator/LabMatch`). */
   others: number
@@ -302,7 +310,11 @@ export type FisaKind = 'armat' | 'prec'
 /** Вид фиши в журнале — как в шаблонах Betsy («…Beton Armat TM», «…Beton Prec TM»). */
 export const FISA_KIND_NAMES: Record<FisaKind, string> = { armat: 'Armat', prec: 'Prec' }
 
-/** Кто подписывает фишу: контролёр (подпись «Качества») и начальник цеха арматурных каркасов (подпись «Цеха»). */
+/**
+ * Кто подписывает строки проверок фиши: технолог контроля качества (`inspector` — строки «Inginer controlul calitatii»,
+ * подпись «Качества») и начальник цеха арматурных каркасов (подпись «Цеха»). Лаборант подписывает свою строку —
+ * результата лаборатории (`SummaryFisaLab`).
+ */
 export const SIGNERS = ['inspector', 'atelier'] as const
 export type FisaSigner = (typeof SIGNERS)[number]
 
@@ -326,15 +338,22 @@ export interface SummaryBetsyPrint {
   /** Сколько проверок пройдено. */
   passed: number
   /**
-   * Строки фиши с подписью каждого, кто подписывал (контролёр, цех); `null` — подписи не ставились (не выбраны,
+   * Строки фиши с подписью каждого, кто подписывал (технолог, цех); `null` — подписи не ставились (не выбраны,
    * не дошло до фиши).
    */
   signed: Partial<Record<FisaSigner, number[]>> | null
+  /**
+   * DoP (штрихкод, ID элемента в Betsy) напечатанных элементов с их серией, по порядку фиши; пусто — до фиши не дошло
+   * или DoP в ней нет.
+   */
+  dops: Array<{ serie: number | null; dop: number }>
+  /** Результат лаборатории, записанный в фишу, или `null` — не записан (почему — в предупреждениях). */
+  lab: SummaryFisaLab | null
 }
 
 /** Итог одного прогона движка (`JSON_OUT`): из него окно строит карточку журнала. */
 export interface RunSummary {
-  command: 'sync' | 'create-sheets' | 'restore' | 'bridge' | 'lab-migrate' | 'lab-read' | 'betsy-write' | 'betsy-print'
+  command: 'sync' | 'create-sheets' | 'restore' | 'bridge' | 'lab-read' | 'betsy-print'
   /** Запуск с записью (`--apply`). */
   applied: boolean
   /** Файлы изменены. */
@@ -372,14 +391,8 @@ export interface RunSummary {
   consumAfter: string | null
   /** Мост с телефонами: перенесённые в Probe бирки (не перенесённые — в `skipped`). */
   bridged: SummaryBridged[]
-  /** Миграция таблицы лаборатории: разделённые колонки (оставленные как были ячейки — в `skipped`). */
-  split: SummaryLabSplit[]
-  /** Миграция таблицы лаборатории: имя файла, под которым остался оригинал («Laborator Orig.xlsx»), или `null`. */
-  original: string | null
   /** Чтение таблицы лаборатории: последняя запись или `null` (записей нет). */
   lab: SummaryLabEntry | null
-  /** Запись в рапорт Betsy или `null`. */
-  betsy: SummaryBetsy | null
   /** Печать фиши из Betsy или `null`. */
   print: SummaryBetsyPrint | null
 }
@@ -410,10 +423,7 @@ export const emptySummary = (command: RunSummary['command'], applied: boolean): 
   error: null,
   consumAfter: null,
   bridged: [],
-  split: [],
-  original: null,
   lab: null,
-  betsy: null,
   print: null,
 })
 
@@ -465,16 +475,16 @@ export type JournalEntry = JournalEvent | JournalRun
 /** Сколько записей журнала держать: в главном процессе (`host/Journal`) и в окне. */
 export const MAX_JOURNAL_ENTRIES = 400
 
-/** Меняет ли прогон файлы (записал или собирается): блоки Sarjele, ID, закраска плавок, листы, бирки, колонки. */
+/** Меняет ли прогон файлы (записал или собирается): блоки Sarjele, ID, закраска плавок, листы, бирки. */
 export const hasChanges = (s: RunSummary): boolean =>
-  s.blocks.length > 0 || s.ids.length > 0 || s.closed.length > 0 || s.reopened.length > 0 || s.sheets.length > 0 || s.bridged.length > 0 || s.split.length > 0
+  s.blocks.length > 0 || s.ids.length > 0 || s.closed.length > 0 || s.reopened.length > 0 || s.sheets.length > 0 || s.bridged.length > 0
 
 /**
- * Нечего показать в итоге: ни изменений, ни ошибки, ни прочитанного (таблица лаборатории, рапорт Betsy, печать),
+ * Нечего показать в итоге: ни изменений, ни ошибки, ни прочитанного (таблица лаборатории, печать из Betsy),
  * ни пропущенного, ни нехватки стали, ни отката, ни отложенной записи. В журнале тогда — «изменений нет».
  */
 export const isEmptySummary = (s: RunSummary): boolean =>
-  !hasChanges(s) && !s.error && !s.lab && !s.betsy && !s.print && !s.skipped.length && !s.shortages.length && !s.restored && !s.deferred.length
+  !hasChanges(s) && !s.error && !s.lab && !s.print && !s.skipped.length && !s.shortages.length && !s.restored && !s.deferred.length
 
 /** Итог прогона по его данным. */
 export function runOutcome(summary: RunSummary | null, code: number): RunOutcome {
@@ -605,7 +615,7 @@ export interface ShareResult extends ActionResult {
   mount?: string
 }
 
-/** Подпись лаборанта для превью: PNG как `data:`-адрес и размер в пикселях. */
+/** Подпись для превью: PNG как `data:`-адрес и размер в пикселях. */
 export interface SignatureImage {
   dataUrl: string
   width: number
@@ -638,27 +648,24 @@ export interface Api {
   /** Сохранённый пароль сетевого диска (по нажатию на «глазок»). */
   smbPassword(): Promise<string>
   /**
-   * Выбор рапорта Betsy: папка рапортов или (`manual` в настройках) сам рапорт `.docx`.
+   * Выбор директории рапортов Betsy — куда ложится фиша.
    * @returns Путь или `null` — выбор отменён.
    */
   pickBetsy(): Promise<string | null>
-  /** Проверка рапорта Betsy (`manual`) или директории рапортов — её последнего рапорта: элемент рапорта. */
-  checkBetsy(source: string, manual: boolean): Promise<CheckResult>
   /** Проверка директории, куда ложится фиша из Betsy (контроль качества): есть, папка, можно писать. */
   checkBetsyDir(dir: string): Promise<CheckResult>
   /**
-   * «Запись» текущего рабочего места после подтверждения в окне системы (итог — в журнал): у лаборатории — результат
-   * элемента рапорта Betsy в строку 6 или 7 («Rc decofr.» или «Rc transf.»), у контроля качества — печать фиши
-   * из Betsy; у цеха пока нет.
+   * «Запись» текущего рабочего места после подтверждения в окне системы (итог — в журнал): у контроля качества —
+   * печать фиши из Betsy с подписями и результатом лаборатории; у цеха пока нет.
    */
   writeBetsy(): Promise<ActionResult>
-  /** Отмена идущей «Записи» или печати из Betsy (`isCancellable`): прогон остановится на ближайшем шаге. */
+  /** Отмена идущей «Записи» (`isCancellable`): прогон остановится на ближайшем шаге. */
   cancelWrite(): Promise<ActionResult>
-  /** Подпись рабочего места для превью или `null`, если не выбрана. */
-  signature(place: Workplace): Promise<SignatureImage | null>
+  /** Подпись (`SIGNATURES`: чья) для превью или `null`, если не выбрана. */
+  signature(owner: Signature): Promise<SignatureImage | null>
   /** Выбор изображения подписи (PNG с прозрачным фоном). @returns `null` — выбор отменён. */
-  pickSignature(place: Workplace): Promise<ActionResult | null>
-  removeSignature(place: Workplace): Promise<void>
+  pickSignature(owner: Signature): Promise<ActionResult | null>
+  removeSignature(owner: Signature): Promise<void>
   /** Вход в Google в браузере системы (доступ к Drive); почта аккаунта приходит в настройках. */
   driveSignIn(): Promise<ActionResult>
   /** Выход из Google: доступ отзывается, папка и имена файлов остаются. */

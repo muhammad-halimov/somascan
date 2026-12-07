@@ -4,13 +4,9 @@
  * с проверкой и лист Probe; когда таблицы не в Google Drive — «Устройства» (бирки с телефонов через копию Probe
  * в Google Drive), пояснение — в конце. У каждого места хранения свои файлы.
  *
- * Лаборатория и контроль качества (рабочее место на «Главной»): своё место хранения — этот компьютер или сетевой
- * диск (учётная запись и расположение — общие с цехом) и одна таблица (таблица коэффициентов, таблица качества);
- * Google Drive и «Устройств» нет.
- *
- * Над таблицами у всех рабочих мест и мест хранения — рапорты Betsy: директория рапортов («Запись» пишет
- * в последний рапорт в ней) или, с переключателем «Вручную» в заголовке, конкретный рапорт. У контроля качества —
- * только директория, куда ложится фиша из Betsy, и таблиц нет (`hasTables`).
+ * Контроль качества (рабочее место на «Главной»): своё место хранения — этот компьютер или сетевой диск (учётная
+ * запись и расположение — общие с цехом), директория рапортов Betsy — куда «Запись» кладёт фишу — и одна таблица:
+ * коэффициентов лаборатории (из неё результат идёт в фишу); Google Drive и «Устройств» нет.
  *
  * Сетевой диск: пока он не подключён (состояние проверяется при открытии и после правки сервера или папки),
  * таблицы и рапорты на нём недоступны — пути, выбор файла и проверка. Обязательные поля (сервер, учётная запись без
@@ -25,7 +21,7 @@ import { DatabaseIcon, FolderIcon, GoogleDriveLogo, WindowsLogo } from '@/compon
 import { FormSection, Notice } from '@/components/ui/Layout'
 import { Tabs } from '@/components/ui/Tabs'
 import { appInfoStore, settingsStore, useSettings, useStore } from '@/app/state'
-import { activeFiles, DESK_TARGETS, deskFile, deskOf, hasTables, isOneOf, TARGETS, workplaceTarget, type AppSettings, type Desk, type StorageTarget } from '@/shared/settings'
+import { activeFiles, DESK_TABLES, DESK_TARGETS, deskFile, deskOf, isOneOf, TARGETS, usesBetsy, workplaceTarget, type AppSettings, type Desk, type StorageTarget } from '@/shared/settings'
 import { BetsySection } from './BetsySection'
 import { DriveAccountSection } from './DriveSection'
 import { FilesSection } from './FilesSection'
@@ -42,7 +38,7 @@ const WINDOWS = 'win32'
 
 /** Поля таблиц: у рабочего места с одной таблицей — она, у цеха — Consum (их может быть несколько), Sarjele и Probe. */
 function fileRows(settings: AppSettings, desk: Desk | null, target: StorageTarget): FileRow[] {
-  if (desk) return [{ id: `${desk}:${target}`, kind: desk, file: deskFile(settings, desk), index: 0 }]
+  if (desk) return [{ id: `${desk}:${target}`, kind: DESK_TABLES[desk], file: deskFile(settings, desk), index: 0 }]
   const files = activeFiles(settings)
   return [
     ...files.consums.map((file, index): FileRow => ({ id: `${target}:consum:${index}`, kind: 'consum', file, index })),
@@ -69,12 +65,10 @@ export function StorageScreen() {
   const { platform, documents } = useStore(appInfoStore)
   const windows = platform === WINDOWS
   const desk = deskOf(settings.workplace)
-  // у лаборатории и контроля качества — своё место хранения
+  // у контроля качества — своё место хранения
   const target = workplaceTarget(settings)
   const drive = target === 'googleDrive'
-  // у контроля качества таблиц пока нет
-  const tables = hasTables(settings.workplace)
-  const rows = tables ? fileRows(settings, desk, target) : []
+  const rows = fileRows(settings, desk, target)
   const share = useShare(settings.smb, target === 'smb')
   // таблицы на сетевом диске — только когда он подключён
   const offline = target === 'smb' && !share.connected
@@ -97,13 +91,11 @@ export function StorageScreen() {
 
       {/* `key` по рабочему месту и месту хранения: при переключении формы появляются анимацией. */}
       <div key={`${settings.workplace}:${target}`} className="storage-stack anim-enter">
-        {target === 'smb' && <SmbSection smb={settings.smb} windows={windows} share={share} tables={tables} />}
+        {target === 'smb' && <SmbSection smb={settings.smb} windows={windows} share={share} />}
         {drive && <DriveAccountSection drive={settings.googleDrive} />}
         {offline && !(share.checking || share.mounting) && <Notice>{t('files.needsShare')}</Notice>}
-        <BetsySection settings={settings} target={target} windows={windows} documents={documents} offline={offline} />
-        {tables && (
-          <FilesSection settings={settings} target={target} files={activeFiles(settings)} desk={desk} rows={rows} checks={checks} recheck={(r) => void run(r)} windows={windows} documents={documents} offline={offline} />
-        )}
+        {usesBetsy(settings.workplace) && <BetsySection settings={settings} target={target} windows={windows} documents={documents} offline={offline} />}
+        <FilesSection settings={settings} target={target} files={activeFiles(settings)} desk={desk} rows={rows} checks={checks} recheck={(r) => void run(r)} windows={windows} documents={documents} offline={offline} />
         {!drive && !desk && <PhonesSection settings={settings} />}
       </div>
 

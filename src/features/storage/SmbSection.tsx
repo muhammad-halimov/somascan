@@ -23,12 +23,10 @@ interface SmbSectionProps {
   /** Окно в Windows (общая папка — `\\сервер\папка`, а не `/Volumes/папка`). */
   windows: boolean
   share: ShareState
-  /** У рабочего места есть таблицы (иначе подсказка — про директорию рапортов). */
-  tables: boolean
 }
 
 /** Сетевой диск: учётная запись, расположение, подключение и «Без авторизации». */
-export function SmbSection({ smb, windows, share, tables }: SmbSectionProps) {
+export function SmbSection({ smb, windows, share }: SmbSectionProps) {
   const { t } = useTranslation('storage')
   // пароль хранится только в главном процессе (зашифрованным); окно видит маску, пока пароль не нужен
   const [password, setPassword] = useState(smb.password)
@@ -71,7 +69,7 @@ export function SmbSection({ smb, windows, share, tables }: SmbSectionProps) {
         </FormSection>
       )}
 
-      <FormSection title={t('smb.location')} icon={<FolderIcon />} hint={tables ? t('smb.hint') : t('smb.hintReports')}>
+      <FormSection title={t('smb.location')} icon={<FolderIcon />} hint={t('smb.hint')}>
         <Field label={t('smb.host')} required>
           <TextInput placeholder={t('smb.hostPlaceholder')} aria-required="true" className={invalid(smb.host)} value={smb.host} onChange={(host) => set({ host: host.trim() })} />
         </Field>

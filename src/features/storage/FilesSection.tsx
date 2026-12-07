@@ -1,7 +1,7 @@
 /**
  * Таблицы на вкладке «Хранилище» (обязательны): у Google Drive — папка и имена файлов в ней, у остальных — пути
  * к Consum, Sarjele и Probe; у каждой — замок от случайной правки, выбор файла и проверка, итог — строкой под полем;
- * в конце — лист Probe. У лаборатории — одна таблица коэффициентов, без листа Probe. Сетевой диск не подключён —
+ * в конце — лист Probe. У контроля качества — одна таблица: коэффициентов лаборатории, без листа Probe. Сетевой диск не подключён —
  * всё недоступно.
  */
 import { useTranslation } from 'react-i18next'
@@ -9,7 +9,7 @@ import { FolderIcon, TableIcon, TrashIcon } from '@/components/icons/Icons'
 import { ActionTextInput, SelectInput } from '@/components/ui/Inputs'
 import { Field, FormSection } from '@/components/ui/Layout'
 import { api, appInfoStore, settingsStore, useStore } from '@/app/state'
-import { DEFAULT_FILE_NAMES, DESKS, isOneOf, type AppSettings, type Desk, type FileKind, type FileSet, type StorageTarget } from '@/shared/settings'
+import { DEFAULT_FILE_NAMES, deskOfTable, isDeskTable, type AppSettings, type Desk, type FileKind, type FileSet, type StorageTarget } from '@/shared/settings'
 import { DriveFolderField } from './DriveSection'
 import { CheckStatus, checkAction, lockAction } from './fieldParts'
 import { cleanPath, examplePath } from './paths'
@@ -18,7 +18,7 @@ import type { FileCheck, FileRow } from './useStorageChecks'
 /** Свойства `FilesSection`. */
 interface FilesSectionProps {
   settings: AppSettings
-  /** Место хранения на экране: у лаборатории — своё. */
+  /** Место хранения на экране: у контроля качества — своё. */
   target: StorageTarget
   /** Таблицы цеха в этом месте хранения. */
   files: FileSet
@@ -44,9 +44,10 @@ export function FilesSection({ settings, target, files, desk, rows, checks, rech
   const setFiles = (patch: Partial<FileSet>) => settingsStore.update({ files: { [target]: { ...files, ...patch } } })
   const setConsums = (consums: string[]) => setFiles({ consums })
   const setPath = (r: FileRow, file: string) => {
-    if (isOneOf(DESKS)(r.kind)) {
-      const own = settings.desks[r.kind]
-      settingsStore.update({ desks: { [r.kind]: { ...own, files: { ...own.files, [own.target]: file } } } })
+    if (isDeskTable(r.kind)) {
+      const owner = deskOfTable(r.kind)
+      const own = settings.desks[owner]
+      settingsStore.update({ desks: { [owner]: { ...own, files: { ...own.files, [own.target]: file } } } })
     } else if (r.kind === 'consum') setConsums(files.consums.map((c, i) => (i === r.index ? file : c)))
     else setFiles({ [r.kind]: file })
   }

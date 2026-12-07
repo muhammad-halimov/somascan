@@ -9,5 +9,16 @@
   "theme": {
     "toLight": "Светлая тема",
     "toDark": "Тёмная тема"
+  },
+  "viewer": {
+    "close": "Закрыть",
+    "closeLabel": "Закрыть просмотр",
+    "controls": "Масштаб",
+    "zoomOut": "Меньше",
+    "zoomOutLabel": "Уменьшить",
+    "zoomIn": "Больше",
+    "zoomInLabel": "Увеличить",
+    "reset": "Сброс",
+    "resetLabel": "Вернуть исходный масштаб"
   }
 }

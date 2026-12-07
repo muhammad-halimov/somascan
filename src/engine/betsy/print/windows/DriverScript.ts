@@ -159,7 +159,7 @@ namespace Somasync
         const int ERROR_FILE_NOT_FOUND = 2, ERROR_PIPE_BUSY = 231;
 
         /// <summary>Свойства и шаблоны UI Automation (UIA_*PropertyId, UIA_*PatternId).</summary>
-        const int P_RECT = 30001, P_TYPE = 30003, P_NAME = 30005, P_AID = 30011, P_VALUE = 30045, P_LNAME = 30092, P_LVALUE = 30093, P_LDESC = 30094, VALUE_PATTERN = 10002;
+        const int P_RECT = 30001, P_TYPE = 30003, P_NAME = 30005, P_AID = 30011, P_CLASS = 30012, P_VALUE = 30045, P_LNAME = 30092, P_LVALUE = 30093, P_LDESC = 30094, VALUE_PATTERN = 10002;
         const int SCOPE_CHILDREN = 2, SCOPE_DESCENDANTS = 4;
         /// <summary>Поиск вширь (<c>prune</c>) обходит не больше стольких элементов.</summary>
         const int SEEK_LIMIT = 5000;
@@ -178,6 +178,8 @@ namespace Somasync
         static IUIAutomation uia;
         /// <summary>Свойства, которые <c>find</c> читает одним запросом с поиском (тип, имя, AutomationId, место).</summary>
         static IUIAutomationCacheRequest infoCache;
+        /// <summary>То же для поиска вширь и ещё класс окна — своё ли у элемента окно Windows (для <c>windowed</c>).</summary>
+        static IUIAutomationCacheRequest seekCache;
 
         /// <summary>Найденные элементы: номер → элемент; корневые элементы окон: окно → номер.</summary>
         static readonly Dictionary<int, IUIAutomationElement> Elements = new Dictionary<int, IUIAutomationElement>();
@@ -234,6 +236,8 @@ namespace Somasync
             infoCache.AddProperty(P_NAME);
             infoCache.AddProperty(P_AID);
             infoCache.AddProperty(P_RECT);
+            seekCache = uia.CreateCacheRequest();
+            foreach (int property in new int[] { P_TYPE, P_NAME, P_AID, P_RECT, P_CLASS }) seekCache.AddProperty(property);
             using (FileStream stream = Connect(pipe))
             {
                 StreamReader input = new StreamReader(stream, new UTF8Encoding(false));
@@ -283,6 +287,7 @@ namespace Somasync
                 case "find": return Find(q);
                 case "cells": return Cells(Element(q, "el"), Str(q, "type"));
                 case "texts": return Texts(Element(q, "el"));
+                case "rect": return RectOf(Element(q, "el").GetCurrentPropertyValue(P_RECT));
                 case "setValue": ((IUIAutomationValuePattern)Element(q, "el").GetCurrentPattern(VALUE_PATTERN)).SetValue(Str(q, "text")); return true;
                 case "move": Move((int)Long(q, "x"), (int)Long(q, "y")); return true;
                 case "click": Click((int)Long(q, "x"), (int)Long(q, "y")); return true;
@@ -426,6 +431,9 @@ namespace Somasync
         /// Поиск вширь по детям (одним запросом на узел, со свойствами из кэша), не заходя внутрь элементов типов
         /// <c>prune</c> (таблицы, списки): строка состояния, кнопка Print и доска находятся, не обходя тысячи ячеек
         /// доски, как обходит поиск по всем потомкам. Ближние к корню — первыми.
+        /// <c>windowed</c> — заходить только в элементы со своим окном Windows (панели, полосы инструментов, полосы
+        /// прокрутки): кнопки и пункты меню видны как дети, но сами не опрашиваются — у Betsy каждый запрос детей
+        /// стоит 10–15 мс, а таких «листьев» в главном окне втрое больше, чем окон.
         /// </summary>
         static ArrayList Seek(Dictionary<string, object> q)
         {
@@ -433,7 +441,7 @@ namespace Somasync
             int want = type == null ? 0 : Types[type];
             List<int> prune = new List<int>();
             foreach (object p in (IList)q["prune"]) prune.Add(Types[p.ToString()]);
-            bool first = Bool(q, "first"), visible = Bool(q, "visible"), values = Bool(q, "values");
+            bool first = Bool(q, "first"), visible = Bool(q, "visible"), values = Bool(q, "values"), windowed = Bool(q, "windowed");
             IUIAutomationCondition all = uia.CreateTrueCondition();
             ArrayList list = new ArrayList();
             Queue<IUIAutomationElement> queue = new Queue<IUIAutomationElement>();
@@ -446,7 +454,7 @@ namespace Somasync
             while (queue.Count > 0 && visited < SEEK_LIMIT)
             {
                 IUIAutomationElementArray children;
-                try { children = queue.Dequeue().FindAllBuildCache((TreeScope)SCOPE_CHILDREN, all, infoCache); }
+                try { children = queue.Dequeue().FindAllBuildCache((TreeScope)SCOPE_CHILDREN, all, seekCache); }
                 catch (COMException) { continue; }
                 int count = children == null ? 0 : children.Length;
                 for (int i = 0; i < count; i++)
@@ -465,12 +473,22 @@ namespace Somasync
                             list.Add(Info(e, values));
                             if (first) return list;
                         }
-                        if (!prune.Contains(kind)) queue.Enqueue(e);
+                        if (!prune.Contains(kind) && (!windowed || Windowed(e))) queue.Enqueue(e);
                     }
                     catch (COMException) { }
                 }
             }
             return list;
+        }
+
+        /// <summary>
+        /// Своё ли у элемента окно Windows (по кэшу поиска): у окна есть класс окна, у кнопки или пункта меню,
+        /// нарисованных внутри чужого окна, его нет.
+        /// </summary>
+        static bool Windowed(IUIAutomationElement e)
+        {
+            try { return !string.IsNullOrEmpty(e.GetCachedPropertyValue(P_CLASS) as string); }
+            catch (Exception) { return false; }
         }
 
         static IUIAutomationCondition BuildCondition(Dictionary<string, object> q)
@@ -741,8 +759,9 @@ namespace Somasync
         }
 
         /// <summary>
-        /// Основной цвет каждой ячейки на снимке области <c>area</c> (точки через <c>step</c>) и окно верхнего уровня
-        /// в её середине (перекрыта ли ячейка другим окном).
+        /// Основной цвет каждой ячейки на снимке области <c>area</c> (точки через <c>step</c>), окно верхнего уровня
+        /// в её середине (перекрыта ли ячейка другим окном) и сумма всех её точек (<c>sum</c>): та же ли в ячейке
+        /// картинка — текст другой, а основной цвет тот же.
         /// </summary>
         static ArrayList Colors(Dictionary<string, object> q)
         {
@@ -762,7 +781,7 @@ namespace Somasync
                 {
                     int[] c = Ints(cell);
                     Dictionary<int, int> counts = new Dictionary<int, int>();
-                    int best = 0, bestCount = -1;
+                    int best = 0, bestCount = -1, sum = 17;
                     for (int x = c[0]; x < c[2]; x += step[0])
                         for (int y = c[1]; y < c[3]; y += step[1])
                         {
@@ -770,6 +789,7 @@ namespace Somasync
                             if (px < 0 || py < 0 || px >= width || py >= height) continue;
                             int i = py * stride + px * 4;
                             int rgb = (pixels[i + 2] << 16) | (pixels[i + 1] << 8) | pixels[i];
+                            sum = unchecked(sum * 31 + rgb);
                             int n;
                             counts.TryGetValue(rgb, out n);
                             counts[rgb] = ++n;
@@ -777,6 +797,7 @@ namespace Somasync
                         }
                     Dictionary<string, object> d = new Dictionary<string, object>();
                     d["rgb"] = new int[] { (best >> 16) & 255, (best >> 8) & 255, best & 255 };
+                    d["sum"] = sum;
                     d["top"] = TopAt((c[0] + c[2]) / 2, (c[1] + c[3]) / 2);
                     list.Add(d);
                 }

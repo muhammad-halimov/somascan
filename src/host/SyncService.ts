@@ -1,7 +1,11 @@
 /**
  * Прогоны движка из программы (синхронизация, создание листов, откат) и их состояние для окна и трея.
  *
- * Одновременно — только один прогон (`busy`): два движка, пишущие в одни файлы, испортили бы их.
+ * Одновременно — только один прогон (`busy`): два движка, пишущие в одни файлы, испортили бы их. У «Записи»
+ * рабочего места (`isWriteRun`) — высший приоритет: идёт другой прогон — она не отказывает, а ждёт его конца
+ * первой в очереди (`queued`, см. `turn`), слежение ей уступает (`yieldToWrite`: проверка Betsy прерывается).
+ * Печать из Betsy начинается быстрее: пока оператор читает вопрос «Напечатать?», её движок уже запущен запасным
+ * (`warmPrint`, `EngineRunner.standby`) и нашёл окно Betsy; подтверждённая печать берёт его, отказ — закрывает.
  * Каждый прогон — запись журнала: движок пишет итог в JSON (`EngineRunner.runJson`), технический вывод идёт
  * в «Подробно». Код выхода 3 — запись отложена (файл открыт в редакторе): Consum попадает в `pending`,
  * и `ConsumWatcher` повторит прогон, когда файлы закроют.
@@ -10,33 +14,35 @@
  * блокировкой), движок работает с копией, после прогона с записью изменённое выгружается. Таблицу пишет
  * другое устройство или нет связи — Consum попадает в `pending`, прогон повторится при следующей проверке.
  *
- * У лаборатории (одна таблица) прогоны — с её таблицей (чтение и миграция таблицы, откат): Google Drive у неё нет,
- * сетевой диск подключается так же, если таблица на нём недоступна. У контроля качества таблиц нет (`TABLELESS`):
- * ни чтения, ни копий, ни отката — только печать фиши из Betsy (`printBetsy`, только Windows).
+ * У контроля качества одна таблица — таблица коэффициентов лаборатории: прогоны с ней — чтение последней записи,
+ * миграция и откат (Google Drive у неё нет, сетевой диск подключается так же, если таблица на нём недоступна),
+ * а «Запись» — печать фиши из Betsy (`printBetsy`, только Windows) с подписями и результатом из этой таблицы.
  * Прогон с окнами Betsy (`drivesBetsy`) убирает окно программы сам (`stepAside`) и возвращает его после.
  *
- * Действия вкладки «Расширенные» (`action`) и «Запись» (`writeBetsy`) выбирают прогон по рабочему месту:
- * «Запись» у лаборатории — прогон с её таблицей и рапортом Betsy, у контроля качества — печать фиши из Betsy;
- * у цеха «Записи» пока нет. Нажата ещё раз — отмена (`cancelWrite`): движок останавливается на ближайшем шаге,
- * где можно, ещё не запущенный — не запускается.
+ * Действия вкладки «Расширенные» (`action`) и «Запись» (`writeBetsy`) выбирают прогон по рабочему месту: у цеха
+ * «Записи» пока нет. Нажата ещё раз — отмена (`cancelWrite`): движок останавливается на ближайшем шаге, где можно,
+ * ещё не запущенный — не запускается.
  *
  * Состояние меняют прогоны этой службы и намерения других: слежение (`setWatch`), мост с телефонами (`setBridge`),
- * сверка своих записей в Consum (`takeOwnWrite`).
+ * сверка своих записей в Consum (`takeOwnWrite`). Слежению служба сообщает, что начинается «Запись» (`yieldToWrite`).
  */
 import path from 'node:path'
 import { Store } from '@/shared/Store'
 import { message, triggerMessage, type Message, type MessageParam } from '@/shared/messages'
-import { drivesBetsy, ENGINE_ENV, ENGINE_EXIT, ENGINE_FLAG, IDLE_RUN_STATE, isCancellable, runOutcome, type ActionName, type ActionResult, type BridgeState, type RunState, type RunSummary, type RunTrigger } from '@/shared/protocol'
-import { betsyManual, betsySource, canPrintBetsy, deskFile, deskOf, hasTables, isTableDesk, workplaceTarget, type AppSettings, type Desk, type StorageTarget, type TableDesk } from '@/shared/settings'
+import { drivesBetsy, ENGINE_ENV, ENGINE_EXIT, ENGINE_FLAG, IDLE_RUN_STATE, isCancellable, isWriteRun, runOutcome, type ActionName, type ActionResult, type BridgeState, type RunState, type RunSummary, type RunTrigger } from '@/shared/protocol'
+import { betsyDir, canPrintBetsy, canWriteBetsy, DESK_TABLES, deskFile, deskOf, deskOfTable, workplaceTarget, type AppSettings, type Desk, type DeskTable, type StorageTarget } from '@/shared/settings'
 import type { BackupFile } from '@/engine/FileGuard'
 import type { RemoteProblem } from './drive/DriveService'
 import type { EngineRunner } from './EngineRunner'
-import { backupStamps, exists, resolveBetsyReport } from './files'
+import { backupStamps, exists } from './files'
 import type { Journal } from './Journal'
 import type { SettingsStore } from './SettingsStore'
 
 /** Сколько меток бэкапов показывать. */
 const MAX_STAMPS = 40
+
+/** Рабочее место, чья «Запись» — печать фиши из Betsy: его директория фиш, таблица (лаборатории) и подписи. */
+const PRINT_DESK: Desk = 'calitate'
 
 /** Названия таблиц цеха в сообщениях — имена файлов, одинаковые на всех языках. */
 const TABLE_NAMES = { consum: 'Consum', sarjele: 'Sarjele', probe: 'Probe' } as const
@@ -74,11 +80,11 @@ export interface SyncLinks {
   stepAside?: () => () => void
 }
 
-/** Таблица рабочего места с одной таблицей, у которого таблица есть (лаборатория). */
-type DeskTable = BackupFile & { kind: TableDesk }
+/** Таблица рабочего места с одной таблицей (у контроля качества — таблица лаборатории): файл и её вид. */
+type DeskFile = BackupFile & { kind: DeskTable }
 
 /** Таблицы прогона: цеха, рабочего места с одной таблицей или никакие (печать из Betsy). */
-type RunTables = 'atelier' | 'none' | DeskTable
+type RunTables = 'atelier' | 'none' | DeskFile
 
 /** Что запустить: файл прогона для журнала (`null` — таблицы цеха), аргументы и окружение движка. */
 interface EngineLaunch {
@@ -114,11 +120,15 @@ const ATELIER_ACTIONS: Record<ActionName, Omit<SyncRequest, 'only'>> = {
 /** `--apply`, если прогон пишет в файлы. */
 const applyFlag = (apply: boolean): string[] => (apply ? [ENGINE_FLAG.apply] : [])
 
-/** Подписи для движка: рабочего места (`SIGNATURE`) и цеха (`SIGNATURE_ATELIER`); не выбранные не передаются. */
-function signatureEnv(signature: string, atelierSignature = ''): Record<string, string> {
+/**
+ * Подписи для движка: своя (`SIGNATURE`), цеха (`SIGNATURE_ATELIER`) и лаборанта (`SIGNATURE_LAB`) — две последние
+ * только для фиши; не выбранные не передаются.
+ */
+function signatureEnv(signature: string, atelierSignature = '', labSignature = ''): Record<string, string> {
   const env: Record<string, string> = {}
   if (signature) env[ENGINE_ENV.signature] = signature
   if (atelierSignature) env[ENGINE_ENV.atelierSignature] = atelierSignature
+  if (labSignature) env[ENGINE_ENV.labSignature] = labSignature
   return env
 }
 
@@ -139,6 +149,10 @@ export class SyncService extends Store<RunState> {
   private readonly stepAside: () => () => void
   /** Consum, которые программа сама записала (ID): путь → «время:размер» после записи. */
   private readonly ownWrites = new Map<string, string>()
+  /** «Запись» начинается или встала в очередь (задаёт `HostServices`: слежение уступает ей). */
+  yieldToWrite: () => void = () => undefined
+  /** Номер запроса на запасной движок печати: устаревший (печать уже началась или не нужна) движок не запускает. */
+  private warming = 0
 
   constructor(settings: SettingsStore, journal: Journal, runner: EngineRunner, links: SyncLinks = {}) {
     super(IDLE_RUN_STATE)
@@ -190,35 +204,30 @@ export class SyncService extends Store<RunState> {
   }
 
   /** Таблица рабочего места с одной таблицей в его текущем месте хранения. */
-  private tableOf(desk: TableDesk, s: AppSettings = this.settings.getSnapshot()): DeskTable {
-    return { file: deskFile(s, desk), kind: desk }
+  private tableOf(desk: Desk, s: AppSettings = this.settings.getSnapshot()): DeskFile {
+    return { file: deskFile(s, desk), kind: DESK_TABLES[desk] }
   }
 
-  /** Таблица лаборатории. */
-  private labTable(s?: AppSettings): DeskTable {
-    return this.tableOf('laborator', s)
+  /** Таблица лаборатории (она у контроля качества). */
+  private labTable(s?: AppSettings): DeskFile {
+    return this.tableOf(deskOfTable('laborator'), s)
   }
 
-  /** Таблица текущего рабочего места с одной таблицей или `null` (цех; у рабочего места без таблиц — тоже). */
-  private deskTable(): DeskTable | null {
+  /** Таблица текущего рабочего места с одной таблицей или `null` (цех). */
+  private deskTable(): DeskFile | null {
     const s = this.settings.getSnapshot()
     const desk = deskOf(s.workplace)
-    return desk && isTableDesk(desk) ? this.tableOf(desk, s) : null
-  }
-
-  /** У текущего рабочего места нет таблиц (контроль качества): ни чтения, ни копий, ни отката. */
-  private get tableless(): boolean {
-    return !hasTables(this.settings.getSnapshot().workplace)
+    return desk ? this.tableOf(desk, s) : null
   }
 
   /**
    * Почему прогон с таблицей рабочего места невозможен (таблица не задана или не найдена) или `null`.
    * Таблица на сетевом диске недоступна — сначала подключается общая папка.
    */
-  private async deskProblem(table: DeskTable): Promise<Message | null> {
+  private async deskProblem(table: DeskFile): Promise<Message | null> {
     const missing = message('event.missingFiles', { files: table.file ? path.basename(table.file) : message(`files.${table.kind}`) })
     if (!table.file) return missing
-    return (await this.reachable(table.file, this.settings.getSnapshot().desks[table.kind].target)) ? null : missing
+    return (await this.reachable(table.file, this.settings.getSnapshot().desks[deskOfTable(table.kind)].target)) ? null : missing
   }
 
   /** Доступен ли файл или папка: на сетевом диске, если недоступен, общая папка сначала подключается. */
@@ -230,21 +239,17 @@ export class SyncService extends Store<RunState> {
 
   /** Метки бэкапов текущего рабочего места (цех — по Sarjele), новые сверху. */
   async backups(): Promise<string[]> {
-    if (this.tableless) return []
     const table = this.deskTable() ?? { file: this.settings.files().sarjele, kind: 'sarjele' as const }
     return table.file ? backupStamps(table, MAX_STAMPS) : []
   }
 
   /**
-   * Готовы ли файлы к чтению (вкладка «Связи», начало слежения): у Google Drive — скачивает свежие таблицы,
+   * Готовы ли таблицы цеха к чтению (вкладка «Связи», начало слежения): у Google Drive — скачивает свежие таблицы,
    * у сетевого диска — подключает общую папку, если таблицы на ней недоступны (после перезапуска системы
-   * подключение без сохранённых учётных данных теряется). У рабочего места с одной таблицей — его таблица.
+   * подключение без сохранённых учётных данных теряется).
    * @returns Причина, по которой читать нельзя, или `null`.
    */
   async readyToRead(): Promise<Message | null> {
-    if (this.tableless) return null
-    const desk = this.deskTable()
-    if (desk) return this.deskProblem(desk)
     const remote = this.remote?.active() && !this.getSnapshot().busy ? this.remote : null
     if (remote) {
       const problem = await remote.prepare(false)
@@ -257,17 +262,15 @@ export class SyncService extends Store<RunState> {
 
   /**
    * Действие вкладки «Расширенные» у текущего рабочего места: у цеха — прогон синхронизации (`ATELIER_ACTIONS`),
-   * у лаборатории — чтение последней записи и миграция таблицы, у контроля качества — демонстрационная печать
-   * из Betsy. Действия, которых у рабочего места нет, — предупреждение в журнал, таблицы цеха не трогаются.
+   * у контроля качества — чтение последней записи таблицы лаборатории (таблицу программа только читает). Действия,
+   * которых у рабочего места нет, — предупреждение в журнал, таблицы цеха не трогаются.
    */
   action(name: ActionName): Promise<ActionResult> {
     const { workplace } = this.settings.getSnapshot()
     if (workplace === 'atelier') return this.syncOnce(ATELIER_ACTIONS[name])
     const desks: Record<Desk, Partial<Record<ActionName, ActionRun>>> = {
-      // лаборатория таблицу только читает: разовый прогон — чтение последней записи
-      laborator: { plan: () => this.readLaborator('plan'), 'migrate-plan': () => this.migrateLaborator(false), 'migrate-write': () => this.migrateLaborator(true) },
-      // контроль качества: демонстрационная печать из Betsy — проверки и шаблон без «Print label»
-      calitate: { plan: () => this.printBetsy(false) },
+      // таблицу лаборатории программа только читает: разовый прогон — чтение последней записи
+      calitate: { plan: () => this.readLaborator() },
     }
     const run = desks[workplace][name]
     return run ? run() : Promise.resolve(this.refuse('warn', message('event.noRun')))
@@ -303,7 +306,6 @@ export class SyncService extends Store<RunState> {
 
   /** Откатывает к бэкапу таблицы текущего рабочего места. */
   restore(stamp: string): Promise<ActionResult> {
-    if (this.tableless) return Promise.resolve(this.refuse('warn', message('event.noRun')))
     const desk = this.deskTable()
     if (desk) return this.runEngine('restore', true, () => ({ file: path.basename(desk.file), args: [ENGINE_FLAG.restore, stamp, ENGINE_FLAG[desk.kind], desk.file] }), desk)
     return this.runEngine('restore', true, () => {
@@ -312,41 +314,37 @@ export class SyncService extends Store<RunState> {
     })
   }
 
-  /** Миграция таблицы лаборатории: бюллетень и дата — в свои колонки (`engine/laborator`). */
-  private migrateLaborator(apply: boolean): Promise<ActionResult> {
-    const table = this.labTable()
-    const trigger: RunTrigger = apply ? 'migrateWrite' : 'migratePlan'
-    return this.runEngine(trigger, apply, () => ({ file: path.basename(table.file), args: [ENGINE_FLAG.laborator, ENGINE_FLAG.migrate, table.file, ...applyFlag(apply)] }), table)
-  }
-
   /**
-   * Чтение таблицы лаборатории (`engine/laborator/LaboratorReader`): последняя запись «Rc decofr.», «Nr.bul.», «Data»
-   * и подпись лаборанта — в журнал. Таблица не меняется, копия — в любом случае.
+   * Чтение таблицы лаборатории (`engine/laborator/LaboratorReader`, «Расширенные → Прочитать таблицу»): последняя
+   * запись «Rc decofr.» (прочность, «Nr.bul.», «Data») и подпись лаборанта — в журнал. Таблица не меняется, копия —
+   * в любом случае.
    */
-  readLaborator(trigger: RunTrigger): Promise<ActionResult> {
+  private readLaborator(): Promise<ActionResult> {
     const s = this.settings.getSnapshot()
     const table = this.labTable(s)
-    return this.runEngine(trigger, false, () => ({ file: path.basename(table.file), args: [ENGINE_FLAG.laborator, ENGINE_FLAG.read, table.file], env: signatureEnv(s.signatures.laborator) }), table)
+    return this.runEngine('plan', false, () => ({ file: path.basename(table.file), args: [ENGINE_FLAG.laborator, ENGINE_FLAG.read, table.file], env: signatureEnv(s.signatures.laborator) }), table)
   }
 
   /**
-   * «Запись» текущего рабочего места (`canWriteBetsy`; у остальных — предупреждение в журнал): у лаборатории —
-   * результат в рапорт Betsy (`writeLabResult`), у контроля качества — печать фиши из Betsy (`printBetsy`).
+   * «Запись» текущего рабочего места (`canWriteBetsy`; у остальных — предупреждение в журнал): у контроля качества —
+   * печать фиши из Betsy с подписями и результатом лаборатории (`printBetsy`).
    */
   writeBetsy(): Promise<ActionResult> {
-    const { workplace } = this.settings.getSnapshot()
-    if (workplace === 'laborator') return this.writeLabResult()
-    if (workplace === 'calitate') return this.printBetsy(true)
+    if (canWriteBetsy(this.settings.getSnapshot().workplace)) return this.printBetsy()
     return Promise.resolve(this.refuse('warn', message('betsy.notConfigured')))
   }
 
   /**
-   * Отмена идущей «Записи» или печати из Betsy (`isCancellable`): итог прогона — «Отменено». Повторное нажатие,
-   * пока прогон завершается, ничего не делает.
+   * Отмена «Записи» или печати из Betsy (`isCancellable`): идущая — итог прогона «Отменено»; ждущая очереди
+   * (`queued`) — снимается с неё и не начинается. Повторное нажатие, пока прогон завершается, ничего не делает.
    * @returns `ok: false` — отменять нечего.
    */
   cancelWrite(): ActionResult {
-    const { busy, cancelling } = this.getSnapshot()
+    const { busy, cancelling, queued } = this.getSnapshot()
+    if (queued) {
+      this.patch({ queued: null })
+      return { ok: true }
+    }
     if (!isCancellable(busy)) return { ok: false }
     if (!cancelling) {
       this.patch({ cancelling: true })
@@ -362,55 +360,77 @@ export class SyncService extends Store<RunState> {
   }
 
   /**
-   * Результат лаборатории в рапорт Betsy (`engine/betsy/BetsyWriter`): «Rc decofr.» (армированный элемент) или
-   * «Rc transf.» (преднапряжённый) элемента рапорта из её таблицы — в строку 6 или 7 рапорта, с подписью лаборанта.
-   * Рапорт — как у проверки в «Хранилище» (`resolveBetsyReport`); на сетевом диске, если он недоступен, общая папка
-   * подключается.
+   * Печать фиши выделенного на доске Betsy (`engine/betsy/print/BetsyPrinter`, только Windows — `canPrintBetsy`)
+   * в директорию рапортов контроля качества — с подписями технолога, цеха и лаборанта и результатом лаборатории
+   * из её таблицы. Таблица печати не обязательна (не задана или недоступна — фиша без результата, предупреждение):
+   * прогон её не требует; директория и таблица на сетевом диске недоступны — общая папка подключается.
    */
-  private writeLabResult(): Promise<ActionResult> {
-    const s = this.settings.getSnapshot()
-    const desk = 'laborator'
-    const source = betsySource(s, desk)
-    if (!source) return Promise.resolve(this.refuse('err', message('betsy.noSource')))
-    const table = this.labTable(s)
-    return this.runEngine('betsy', true, async () => {
-      await this.reachable(source, workplaceTarget(s, desk))
-      const found = await resolveBetsyReport(source, betsyManual(s, desk))
-      if ('error' in found) {
-        this.journal.event('err', found.error)
-        return null
-      }
-      const args = [ENGINE_FLAG[desk], ENGINE_FLAG.betsy, ENGINE_FLAG.apply, table.file, found.file]
-      return { file: path.basename(found.file), args, env: signatureEnv(s.signatures[desk]) }
-    }, table)
+  private printBetsy(): Promise<ActionResult> {
+    // запрошенный, но ещё не запущенный запасной движок уже не нужен: печать начинается
+    this.warming++
+    const print = this.printLaunch()
+    if (!('dir' in print)) return Promise.resolve(this.refuse('err', print))
+    return this.runEngine('betsyPrint', true, async () => {
+      await this.reachable(print.dir, print.target)
+      if (print.lab) await this.reachable(print.lab, print.target)
+      return print.launch
+    }, 'none')
   }
 
   /**
-   * Печать фиши выделенного на доске Betsy (`engine/betsy/print/BetsyPrinter`, только Windows — `canPrintBetsy`)
-   * в директорию рапортов контроля качества; `apply: false` — демонстрационно (проверки и шаблон без «Print label»).
-   * Таблицы не нужны; директория на сетевом диске недоступна — общая папка подключается.
+   * Что запускает печать из Betsy: директория фиш и таблица лаборатории с их местом хранения и запуск движка —
+   * одинаково для самой печати и для запасного движка (`warmPrint`): иначе печать его не узнает
+   * (`EngineRunner.standby`).
+   * @returns Почему печатать нельзя (не Windows, директория не задана) — вместо запуска.
    */
-  private printBetsy(apply: boolean): Promise<ActionResult> {
+  private printLaunch(): { dir: string; lab: string; target: StorageTarget; launch: EngineLaunch } | Message {
     const s = this.settings.getSnapshot()
-    if (!canPrintBetsy(process.platform)) return Promise.resolve(this.refuse('err', message('betsyPrint.windowsOnly')))
-    const dir = betsySource(s, 'calitate')
-    if (!dir) return Promise.resolve(this.refuse('err', message('betsyPrint.noDir')))
-    const trigger: RunTrigger = apply ? 'betsyPrint' : 'betsyPrintPlan'
-    return this.runEngine(trigger, apply, async () => {
-      await this.reachable(dir, workplaceTarget(s, 'calitate'))
-      // подписи фиши: контролёра — своя, цеха (строки «Sef atelier carcase armatura») — подпись рабочего места «Цех»
-      const env = signatureEnv(s.signatures.calitate, s.signatures.atelier)
-      return { file: path.basename(dir), args: [ENGINE_FLAG.calitate, ENGINE_FLAG.print, ...applyFlag(apply), dir], env }
-    }, 'none')
+    if (!canPrintBetsy(process.platform)) return message('betsyPrint.windowsOnly')
+    const dir = betsyDir(s, PRINT_DESK)
+    if (!dir) return message('betsyPrint.noDir')
+    const lab = deskFile(s, PRINT_DESK)
+    // подписи фиши (все три — из «Расширенных» Calitate): технолога, цеха (строки «Sef atelier carcase armatura»)
+    // и лаборанта (строка результата лаборатории)
+    const env = signatureEnv(s.signatures.calitate, s.signatures.atelier, s.signatures.laborator)
+    const launch = { file: path.basename(dir), args: [ENGINE_FLAG.print, ENGINE_FLAG.apply, dir, ...(lab ? [lab] : [])], env }
+    return { dir, lab, target: workplaceTarget(s, PRINT_DESK), launch }
+  }
+
+  /**
+   * Печать из Betsy вот-вот начнётся (оператору показан вопрос): её движок запускается заранее и готовится —
+   * поднимает драйвер окон, находит окно и элементы Betsy, только читая (`EngineRunner.standby`). Подтверждённая
+   * печать возьмёт его, неподтверждённая — закроет (`dropWarm`). Печатать нельзя — ничего не запускается;
+   * директория фиш сейчас недоступна — тоже: сетевой диск подключает уже подтверждённая печать, не вопрос.
+   */
+  warmPrint(): void {
+    const print = this.printLaunch()
+    if (!('dir' in print)) return
+    // идёт другой прогон (или «Запись» уже ждёт очереди): запасной движок читал бы Betsy одновременно с ним
+    const { busy, queued } = this.getSnapshot()
+    if (busy || queued) return
+    const request = ++this.warming
+    void exists(print.dir).then(
+      (reachable) => {
+        if (reachable && request === this.warming) this.runner.standby(print.launch.args, print.launch.env)
+      },
+      () => undefined,
+    )
+  }
+
+  /** Запасной движок печати больше не нужен: печать не подтверждена, не началась или уже взяла его. */
+  dropWarm(): void {
+    this.warming++
+    this.runner.dropStandby()
   }
 
   /**
    * Мост с телефонами (`PhoneBridge`): `fn` выполняется как единственный прогон, `engine` внутри запускает движок
    * (прогон журнала «Бирки с телефонов»).
-   * @returns Итог `fn` или `null`, если идёт другой прогон.
+   * @returns Итог `fn` или `null`, если идёт другой прогон или ждёт «Запись».
    */
   async bridge<T>(fn: (engine: (file: string, args: string[]) => Promise<{ code: number; summary: RunSummary | null }>) => Promise<T>): Promise<T | null> {
-    if (this.getSnapshot().busy) return null
+    const { busy, queued } = this.getSnapshot()
+    if (busy || queued) return null
     this.patch({ busy: 'bridge' })
     try {
       return await fn((file, args) => this.engine('bridge', file, true, args))
@@ -421,22 +441,20 @@ export class SyncService extends Store<RunState> {
 
   /**
    * Один запуск движка как единственный прогон (`exclusive`): удачен, если движок завершился с `ENGINE_EXIT.ok`.
-   * @param launch Что запустить; вызывается, когда прогон уже начался (подготовка — сетевой диск, рапорт).
-   *   `null` — запускать нечего (причина уже в журнале): прогон неудачен.
+   * @param launch Что запустить; вызывается, когда прогон уже начался (подготовка — сетевой диск).
    * @param tables Таблицы прогона (см. `exclusive`).
    */
-  private runEngine(trigger: RunTrigger, apply: boolean, launch: () => EngineLaunch | null | Promise<EngineLaunch | null>, tables: RunTables = 'atelier'): Promise<ActionResult> {
+  private runEngine(trigger: RunTrigger, apply: boolean, launch: () => EngineLaunch | Promise<EngineLaunch>, tables: RunTables = 'atelier'): Promise<ActionResult> {
     return this.exclusive(trigger, apply, [], async () => {
       const what = await launch()
-      if (!what) return false
       const { code } = await this.engine(trigger, what.file, apply, what.args, what.env)
       return code === ENGINE_EXIT.ok
     }, tables)
   }
 
   /**
-   * Выполняет `fn` как единственный прогон; у Google Drive — между скачиванием и выгрузкой. Прогон с окнами Betsy
-   * (`drivesBetsy`) на это время убирает окно программы.
+   * Выполняет `fn` как единственный прогон (очередь — `turn`); у Google Drive — между скачиванием и выгрузкой.
+   * Прогон с окнами Betsy (`drivesBetsy`) на это время убирает окно программы.
    * @param consums Consum прогона: если таблицы сейчас недоступны на время (блокировка, связь), они ждут повтора.
    * @param tables Таблицы прогона: цеха, рабочего места с одной таблицей или никакие (печать из Betsy).
    */
@@ -449,15 +467,13 @@ export class SyncService extends Store<RunState> {
         return { ok: false, error: bad }
       }
     }
-    const busy = this.getSnapshot().busy
-    if (busy) {
-      const error = message('event.busy', { what: triggerMessage(busy) })
-      this.journal.event('warn', error)
-      return { ok: false, error }
+    const refused = await this.turn(trigger)
+    if (refused) {
+      this.journal.event('warn', refused)
+      return { ok: false, error: refused }
     }
     // клики и клавиши прогона идут по экрану: окно программы не должно закрывать Betsy и перехватывать их
     const back = drivesBetsy(trigger) ? this.stepAside() : null
-    this.patch({ busy: trigger })
     try {
       if (remote) {
         const problem = await remote.prepare(apply)
@@ -478,15 +494,51 @@ export class SyncService extends Store<RunState> {
     }
   }
 
+  /**
+   * Очередь прогонов. Свободно — прогон начинается (`busy`). Занято — обычный прогон не начинается (`event.busy`),
+   * а «Запись» (`isWriteRun`) ждёт конца текущего (`queued`; в журнале — после чего начнётся): между ними ничего
+   * не начинается — ни прогоны слежения, ни действия, ни мост с телефонами. Снятая с очереди отменой
+   * (`cancelWrite`) «Запись» не начинается. Текущий прогон не обрывается: чтение таблицы делает её копию.
+   * @returns Почему прогон не начат или `null` — начат.
+   */
+  private async turn(trigger: RunTrigger): Promise<Message | null> {
+    const { busy, queued } = this.getSnapshot()
+    const write = isWriteRun(trigger)
+    if (write) this.yieldToWrite()
+    if (!busy && !queued) {
+      this.patch({ busy: trigger })
+      return null
+    }
+    if (!write || queued) return message('event.busy', { what: triggerMessage(queued ?? busy!) })
+    this.patch({ queued: trigger })
+    this.journal.event('info', message('event.writeQueued', { write: triggerMessage(trigger), what: triggerMessage(busy!) }))
+    await this.until((s) => !s.busy || s.queued !== trigger)
+    if (this.getSnapshot().queued !== trigger) return message('run.cancelled', { trigger: triggerMessage(trigger) })
+    this.patch({ queued: null, busy: trigger })
+    return null
+  }
+
+  /** Ждёт состояния, для которого `done` — да. */
+  private until(done: (s: RunState) => boolean): Promise<void> {
+    return new Promise((resolve) => {
+      if (done(this.getSnapshot())) return resolve()
+      const off = this.subscribe(() => {
+        if (!done(this.getSnapshot())) return
+        off()
+        resolve()
+      })
+    })
+  }
+
   /** Один запуск движка как прогон журнала: итог из JSON (`EngineRunner.runJson`), технический вывод — в прогон. */
   private async engine(trigger: RunTrigger, file: string | null, apply: boolean, args: string[], env: Record<string, string> = {}): Promise<{ code: number; summary: RunSummary | null }> {
-    // отменили, пока готовились (сетевой диск, рапорт): движок не запускается
+    // отменили, пока готовились (сетевой диск): движок не запускается
     if (this.getSnapshot().cancelling) {
       this.journal.event('warn', message('run.cancelled', { trigger: triggerMessage(trigger) }))
       return { code: ENGINE_EXIT.cancelled, summary: null }
     }
     const run = this.journal.beginRun(trigger, file, apply)
-    const result = await this.runner.runJson<RunSummary>(args, env, run, isCancellable(trigger))
+    const result = await this.runner.runJson<RunSummary>(args, env, run, isCancellable(trigger), drivesBetsy(trigger))
     const { err } = result
     // движок упал до записи итога — итога нет
     const summary = result.json

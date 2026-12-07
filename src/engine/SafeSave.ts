@@ -32,22 +32,6 @@ export class SafeSave {
   }
 
   /**
-   * Записывает готовые байты на место `file`, а прежний файл оставляет рядом под именем `keep` (миграция таблицы
-   * лаборатории: «Laborator.xlsx» → «Laborator Orig.xlsx»). Не удалась подмена — прежний файл возвращается на место.
-   * Файла `keep` быть не должно.
-   */
-  static async bytesKeeping(file: string, bytes: Uint8Array, keep: string): Promise<void> {
-    const tmp = await SafeSave.prepare(file, async (to) => fs.writeFileSync(to, bytes), SafeSave.assertReadable)
-    fs.renameSync(file, keep)
-    try {
-      fs.renameSync(tmp, file)
-    } catch (error) {
-      fs.renameSync(keep, file)
-      throw error
-    }
-  }
-
-  /**
    * Пишет `<file>.tmp` и проверяет его; не вышло — временный файл удаляется, ошибка идёт дальше.
    * @returns Путь временного файла.
    */

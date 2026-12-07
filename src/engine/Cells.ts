@@ -36,7 +36,7 @@ export const cellText = (cell: ExcelJS.Cell): string => text(cellValue(cell))
 
 /**
  * Текст значения как в таблице: дата — «09.01.2026» (`dateLabel`), пусто — `''`, иначе без пробелов по краям
- * (переносы строк внутри остаются: по ним делится ячейка таблицы лаборатории).
+ * (переносы строк внутри остаются: по ним разбирается ячейка результата таблицы лаборатории).
  */
 export const valueText = (value: unknown): string => (value instanceof Date ? dateLabel(value) : value == null ? '' : String(value).trim())
 
@@ -49,13 +49,6 @@ export function toNumber(v: unknown): number | null {
   if (typeof v === 'number') return v
   const m = String(v).match(/[\d.]+/)
   return m ? Number(m[0]) : null
-}
-
-/** Число из значения целиком: конечное число или текст-число («33,3» → 33.3); иначе (текст, пусто) — `null`. */
-export function exactNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  const m = /^\s*(\d+(?:[.,]\d+)?)\s*$/.exec(String(value ?? ''))
-  return m ? Number(m[1]!.replace(',', '.')) : null
 }
 
 /**

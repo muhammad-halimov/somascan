@@ -1,8 +1,12 @@
 /* Главная: состояние и кнопка. */
 .hero { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 18px 20px; border-radius: 24px; background: var(--social-bg); }
-.hero-state { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* состояние — одной строкой: не помещается — подписи сокращаются многоточием, «Работает» — целиком */
+.hero-state { display: flex; flex: 1 1 100%; min-width: 0; align-items: center; gap: 10px; white-space: nowrap; }
+.hero-state > * { min-width: 0; }
+.hero-state > .status-badge:first-child { flex: 0 0 auto; }
 .hero-meta { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
-.hero-meta svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
+.hero-meta svg { width: 16px; height: 16px; flex: 0 0 16px; fill: none; stroke: currentColor; stroke-width: 2; }
+.hero-meta-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .hero-actions { display: flex; flex: 1 1 100%; gap: 10px; }
 .hero-button { width: auto; min-width: 0; flex: 4 1 0; }
 /* «Запись» рядом со «Старт»: примерно 80/20, но не уже своей подписи */
@@ -16,7 +20,7 @@
 .journal-actions { display: flex; gap: 4px; }
 .journal { display: flex; flex: 1 1 0; flex-direction: column; gap: 6px; min-height: 0; overflow: auto; padding: 10px; border-radius: 16px; background: var(--field-bg); color: var(--text-h); font-size: 13px; line-height: 1.45; }
 .journal-empty { padding: 4px; color: var(--text); }
-.journal-time { flex: 0 0 auto; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.journal-time { flex: 0 0 auto; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Событие: одна строка. */
 .journal-event { display: flex; gap: 10px; padding: 2px 4px; overflow-wrap: anywhere; }
@@ -31,12 +35,16 @@
 .run-card.is-nothing { border-left-color: var(--border); }
 .run-card.is-deferred, .run-card.is-cancelled { border-left-color: var(--attention); }
 .run-card.is-failed { border-left-color: var(--danger); }
-.run-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.run-title { display: inline-flex; flex: 1 1 auto; align-items: baseline; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+/* заголовок карточки — одной строкой: сокращается имя файла, итог остаётся справа */
+.run-head { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.run-head > .status-badge { flex: 0 0 auto; }
+.run-title { display: inline-flex; flex: 1 1 auto; min-width: 0; overflow: hidden; align-items: baseline; gap: 8px; font-weight: 600; }
+.run-name { flex: 0 0 auto; }
 .run-file, .run-mode { color: var(--text); font-size: 12px; font-weight: 400; }
-.run-mode { padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; }
+.run-file { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.run-mode { flex: 0 0 auto; padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; }
 .run-body { display: flex; flex-direction: column; gap: 6px; }
-.run-section-title { color: var(--text); font-size: 12px; font-weight: 600; }
+.run-section-title { overflow: hidden; color: var(--text); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .run-section ul { margin: 2px 0 0; padding-left: 18px; }
 .run-section li { overflow-wrap: anywhere; }
 .run-section.is-warn .run-section-title, .run-line.is-warn, .run-warn { color: var(--attention); }
@@ -46,6 +54,10 @@
 .run-dim { color: var(--text); }
 .run-more { align-self: flex-start; padding: 0; color: var(--accent); background: none; border: 0; font-size: 12px; font-weight: 600; cursor: pointer; }
 .run-more:hover { text-decoration: underline; }
+/* серии и штрихкоды фиши — две ровные колонки: цифры одной ширины, по правому краю */
+.run-ids { margin: 2px 0 0 18px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.run-ids th { padding: 0 16px 2px 0; color: var(--text); font-size: 11px; font-weight: 600; text-align: right; }
+.run-ids td { padding: 0 16px 0 0; text-align: right; }
 
 /* Технический вывод движка. */
 .run-tech { max-height: 320px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--field-bg); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -18,6 +18,7 @@
  * «DOCX File», «Preview…») и английском интерфейсе Betsy; другая версия или язык Betsy — шаг не находит элемент
  * (ошибка с шагом, окна Betsy — в «Подробно»). Пока идёт печать, мышью и клавиатурой управляет программа.
  */
+import { MessageError } from '@/shared/messages'
 import type { BetsyDesk, BetsyReportKind, DeskLog, StatusSelection } from './BetsyDesk'
 import { BetsyScreen } from './BetsyScreen'
 import { BoardReader } from './BoardReader'
@@ -59,14 +60,47 @@ export class BetsyUi implements BetsyDesk {
 
   /** Забывает найденные элементы (долгое слежение: память драйвера); окна остаются. */
   async forget(): Promise<void> {
-    this.selected.forgetStatus()
+    this.forgetFound()
     await this.screen.driver.reset()
+  }
+
+  /** Найденное в главном окне больше не годится: обзор окна, строка состояния, доска, кнопка Print. */
+  private forgetFound(): void {
+    this.screen.forgetSurvey()
+    this.selected.forget()
+    this.menu.forget()
   }
 
   async attach(): Promise<{ title: string; pid: number }> {
     const { title, pid, changed } = await this.screen.attach()
-    if (changed) this.selected.forgetStatus()
+    if (changed) this.forgetFound()
+    // окно то же, но его могли развернуть или сдвинуть: место кнопки Print читается заново
+    this.menu.moved()
     return { title, pid }
+  }
+
+  async prepare(confirmed: () => boolean): Promise<void> {
+    const { screen } = this
+    // по порядку печати; `false` — дальше заранее не читать
+    const steps: Array<() => Promise<unknown>> = [
+      () => this.attach(),
+      // свёрнутое окно: места элементов ничего не значат — всё найдёт печать, когда выведет Betsy вперёд
+      async () => !(await screen.minimized()),
+      () => screen.survey(),
+      () => this.selected.selection(),
+      () => this.menu.locate(),
+      () => this.selected.prepare(),
+    ]
+    try {
+      for (const step of steps) {
+        // запись подтверждена — остальное сделает печать (сначала мышь и курсор)
+        if (confirmed() || (await step()) === false) return
+      }
+    } catch (e) {
+      // Betsy не запущен или не ответил: печать найдёт всё сама и скажет, чего нет; драйвер умер — печати не будет
+      if (e instanceof WinDriverError ? !screen.driver.alive : !(e instanceof MessageError)) throw e
+      screen.log.detail(`! заранее не вышло: ${(e as Error).message}`)
+    }
   }
 
   preflight(): Promise<void> {
@@ -85,8 +119,8 @@ export class BetsyUi implements BetsyDesk {
     return this.selected.boardForPrint(pcs)
   }
 
-  visibleBoard(): Promise<BoardSelection> {
-    return this.selected.visibleBoard()
+  visibleBoard(pcs: number): Promise<BoardSelection> {
+    return this.selected.visibleBoard(pcs)
   }
 
   report(kind: BetsyReportKind): Promise<ReportRow[]> {

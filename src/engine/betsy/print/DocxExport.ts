@@ -169,7 +169,7 @@ export class DocxExport {
     await driver.move(midX(r), y)
     await screen.pause(PAUSE.move)
     await driver.move(r[2] - OFFSETS.submenu, y)
-    log.detail('навёл на Export Document… (без щелчка)')
+    log.detail('наведение на Export Document… (без щелчка)')
     let docx = await screen.waitElement('MenuItem', { prefix: PREVIEW.docx }, WAIT.submenu, menus)
     if (!docx) {
       log.detail('подменю не открылось — стрелка вправо')
@@ -234,7 +234,7 @@ export class DocxExport {
     let typed = await screen.valueOf(name)
     log.detail(`в поле: ${typed}`)
     if (!same(typed)) {
-      log.detail('путь не совпал — набираю клавишами')
+      log.detail('путь не совпал — набор клавишами')
       await driver.press('control', 'a')
       await driver.press('backspace')
       await driver.type(file)
@@ -284,7 +284,7 @@ export class DocxExport {
     for (const w of await screen.windows().catch((): WinInfo[] => [])) {
       if (w.title === WINDOWS.exportQuestion) await screen.answer(w, BUTTONS.no, IDNO).catch(() => false)
       else if (w.cls === WINDOWS.dialogClass || w.title.endsWith(WINDOWS.exportOptions)) {
-        screen.log.detail(`закрываю «${w.title}»`)
+        screen.log.detail(`закрытие «${w.title}»`)
         await screen.driver.post(w.h, WM_CLOSE).catch(() => false)
         await screen.pause(PAUSE.settle)
       }

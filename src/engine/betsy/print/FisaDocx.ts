@@ -61,14 +61,23 @@ export interface FisaExpect {
   series: number[]
 }
 
-/** Почему серии не идут подряд одним диапазоном. */
-export type SeriesWarning = 'duplicates' | 'gaps' | 'order'
+/**
+ * Почему серии не идут подряд одним диапазоном. Порядок страниц не в счёт: Betsy печатает элементы в порядке доски,
+ * а в фише остаётся первый элемент и серии по возрастанию.
+ */
+export type SeriesWarning = 'duplicates' | 'gaps'
 
 /** Серии текстом для фиши. */
 export interface SeriesLabel {
   /** «628:637»; с разрывами — «1:3, 5:7 [109]» (одиночные — в скобках). */
   text: string
   warnings: SeriesWarning[]
+}
+
+/** Элемент фиши: серия и DoP (штрихкод, ID элемента в Betsy); не прочитано — `null`. */
+export interface FisaElement {
+  serie: number | null
+  dop: number | null
 }
 
 /** Итог постобработки. */
@@ -79,6 +88,8 @@ export interface FisaResult {
   elements: number
   series: number[]
   dops: number[]
+  /** Элементы по порядку страниц: серия и DoP каждого (DoP из фиши убирается, здесь — остаётся). */
+  ids: FisaElement[]
   /** Серия в фише: «628:637». */
   serie: string
   warnings: SeriesWarning[]
@@ -104,7 +115,6 @@ export function seriesLabel(series: readonly number[]): SeriesLabel {
   const warnings: SeriesWarning[] = []
   if (series.length !== unique.length) warnings.push('duplicates')
   if (runs.length > 1) warnings.push('gaps')
-  if (series.some((n, i) => i > 0 && n < series[i - 1]!)) warnings.push('order')
   return { text: kept.map(span).join(', ') + (extra.length ? ` [${extra.join(', ')}]` : ''), warnings }
 }
 
@@ -226,6 +236,7 @@ export async function fixFisa(bytes: Uint8Array, expect: FisaExpect | null): Pro
   const elements: number[][] = []
   const series: number[] = []
   const dops: number[] = []
+  const ids: FisaElement[] = []
   const codes: Array<string | null> = []
   for (const page of pages) {
     const serie = doc.field(page, SERIE, NUMBER_VALUE)
@@ -238,11 +249,12 @@ export async function fixFisa(bytes: Uint8Array, expect: FisaExpect | null): Pro
     if (n !== null) series.push(n)
     const dop = parseInteger(doc.field(page, DOP, NUMBER_VALUE).text ?? '')
     if (dop !== null) dops.push(dop)
+    ids.push({ serie: n, dop })
     codes.push(doc.field(page, CODE, ANY_VALUE).text)
   }
   const firstPage = pages[0] ?? []
   const items = [...new Set(codes.filter((c): c is string => !!c))].sort()
-  const base = { pages: pages.length, elements: elements.length, series, dops, item: items[0] ?? null }
+  const base = { pages: pages.length, elements: elements.length, series, dops, ids, item: items[0] ?? null }
   // серия на первой странице: по ней видно, обработана ли фиша, и её значение заменяется диапазоном
   const firstSerie = doc.field(firstPage, SERIE, NUMBER_VALUE)
 

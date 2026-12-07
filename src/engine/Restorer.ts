@@ -2,7 +2,7 @@
  * Откат к бэкапу; без метки — список меток.
  *
  *   sync.mjs --restore [метка] <Sarjele.xlsx> <Probe.xlsx> [Consum.xlsx…]   (цех: Sarjele и Probe, Consum — если есть копия)
- *   sync.mjs --restore [метка] --laborator <таблица>                       (рабочее место с одной таблицей)
+ *   sync.mjs --restore [метка] --laborator <Laborator.xlsx>                (таблица лаборатории)
  *
  * Откат — защищённая запись всех откатываемых файлов (`guardedWrite`): файл открыт в редакторе или занят другим
  * прогоном — откат не выполняется (ошибка с причиной). Текущее состояние сохраняется под меткой «before-restore-…»
@@ -10,13 +10,12 @@
  */
 import { message } from '@/shared/messages'
 import { ENGINE_EXIT } from '@/shared/protocol'
-import { isTableDesk } from '@/shared/settings'
 import type { EngineOptions } from './EngineOptions'
 import { Backups, FAIL_CODES, guardedWriteOrFail, type BackupFile } from './FileGuard'
 import type { RunReport } from './RunReport'
 
 /** Параметры отката. */
-export type RestorerOptions = Pick<EngineOptions, 'restore' | 'desk' | 'sarjele' | 'probe' | 'guardOpenFiles'>
+export type RestorerOptions = Pick<EngineOptions, 'restore' | 'lab' | 'sarjele' | 'probe' | 'guardOpenFiles'>
 
 /** Откат к бэкапу. */
 export class Restorer {
@@ -49,13 +48,10 @@ export class Restorer {
     return ENGINE_EXIT.ok
   }
 
-  /**
-   * Таблицы, без копий которых откат не выполняется: таблица рабочего места или Sarjele и Probe цеха. У рабочего
-   * места без таблиц — ни одной (такой откат отклоняет проверка параметров).
-   */
+  /** Таблицы, без копий которых откат не выполняется: таблица лаборатории или Sarjele и Probe цеха. */
   private required(): BackupFile[] {
-    const { desk, sarjele, probe } = this.options
-    if (!desk) return [{ file: sarjele, kind: 'sarjele' }, { file: probe, kind: 'probe' }]
-    return isTableDesk(desk.kind) ? [{ file: desk.file, kind: desk.kind }] : []
+    const { restore, lab, sarjele, probe } = this.options
+    if (restore?.lab) return [{ file: lab, kind: 'laborator' }]
+    return [{ file: sarjele, kind: 'sarjele' }, { file: probe, kind: 'probe' }]
   }
 }

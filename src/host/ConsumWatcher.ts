@@ -1,12 +1,13 @@
 /**
- * Слежение за таблицами рабочего места: раз в `intervalSec` секунд сравнивает время изменения и размер.
+ * Слежение рабочего места: раз в `intervalSec` секунд — проверка.
  *
- *   цех          — каждый Consum: изменился — прогон синхронизации по нему;
- *   лаборатория  — таблица коэффициентов (`Laborator.xlsx`): изменилась — чтение последней записи (`readLaborator`);
- *   качество     — режим просмотра Betsy (`betsy`, см. `BetsyObserver`): выделение на доске — в журнал, в Betsy
- *                  ничего не нажимается; таблиц нет.
+ *   цех       — каждый Consum (время изменения и размер): изменился — прогон синхронизации по нему;
+ *   качество  — режим просмотра Betsy (`betsy`, см. `BetsyObserver`): выделение на доске — в журнал, в Betsy
+ *               ничего не нажимается; за таблицей лаборатории слежения нет — её читает «Запись».
  *
- * Изменился — пауза `settleSec` (редактор дописывает файл), затем прогон.
+ * Consum изменился — пауза `settleSec` (редактор дописывает файл), затем прогон.
+ * Идёт прогон или ждёт своей очереди «Запись» (`SyncService.turn`) — слежение уступает: проверка ничего не начинает
+ * (изменения увидит следующая), идущая проверка Betsy прерывается (`yieldToWrite`).
  * Отложенная запись (`pending`: файл был открыт в редакторе) повторяется, когда замки редакторов исчезнут.
  * «Слежение включено» хранится в настройках (`running`): после перезапуска программа продолжает с того же места.
  *
@@ -25,7 +26,7 @@
 import path from 'node:path'
 import { message, type Message } from '@/shared/messages'
 import type { ActionResult, RunTrigger } from '@/shared/protocol'
-import { deskFile, deskOf, MIN_INTERVAL_SEC } from '@/shared/settings'
+import { isAtelier, MIN_INTERVAL_SEC, usesBetsy } from '@/shared/settings'
 import { fileStamp, openInEditor } from './files'
 import type { Journal } from './Journal'
 import type { SettingsStore } from './SettingsStore'
@@ -48,6 +49,10 @@ export interface BetsyWatch {
   /** @returns Почему следить нельзя или `null`. */
   start(): Promise<Message | null>
   tick(): Promise<void>
+  /** Забывает, о чём уже сообщал (журнал очищен): ближайшая проверка снова сообщит окно Betsy и выделение. */
+  forgetReported(): void
+  /** Начинается «Запись»: идущая проверка бросает Betsy, не дожидаясь ответов. */
+  interrupt(): void
   stop(): void
 }
 
@@ -84,6 +89,11 @@ export class ConsumWatcher {
   private ticking = false
   /** Просили проверить сейчас, пока шла проверка: следующая — сразу после неё. */
   private wakeRequested = false
+  /**
+   * Прогон при ближайшей проверке, не дожидаясь изменения таблиц: первый — после «Старта», «слежение продолжается» —
+   * после очистки журнала (`journalCleared`); `null` — нет.
+   */
+  private pending: RunTrigger | null = null
 
   constructor(settings: SettingsStore, journal: Journal, sync: SyncService, links: WatchLinks = {}) {
     this.settings = settings
@@ -106,35 +116,68 @@ export class ConsumWatcher {
 
   /** Цех (Consum → Sarjele и Probe): Google Drive, отложенная запись и мост с телефонами — только у него. */
   private get atelier(): boolean {
-    return this.settings.getSnapshot().workplace === 'atelier'
+    return isAtelier(this.settings.getSnapshot().workplace)
   }
 
-  /** Контроль качества: вместо таблиц — просмотр Betsy. */
-  private get calitate(): boolean {
-    return this.settings.getSnapshot().workplace === 'calitate'
+  /** Контроль качества: вместо слежения за таблицами — просмотр Betsy. */
+  private get betsyView(): boolean {
+    return usesBetsy(this.settings.getSnapshot().workplace)
   }
 
-  /** Включает слежение. */
+  /** Идёт прогон или «Запись» ждёт очереди: слежение ничего не начинает. */
+  private get occupied(): boolean {
+    const { busy, queued } = this.sync.getSnapshot()
+    return !!busy || !!queued
+  }
+
+  /**
+   * Включает слежение. «Старт» не ждёт первой проверки (прогон у цеха, окно Betsy и выделение у качества):
+   * она идёт сразу следом, журнал заполняется по ходу.
+   */
   async start(): Promise<ActionResult> {
     if (this.watching) return { ok: true }
-    const bad = !this.calitate ? await this.sync.readyToRead() : this.betsy ? await this.betsy.start() : message('event.noRun')
+    const bad = !this.betsyView ? await this.sync.readyToRead() : this.betsy ? await this.betsy.start() : message('event.noRun')
     if (bad) {
       this.journal.event('err', bad)
       this.settings.update({ running: false })
       return { ok: false, error: bad }
     }
-    const s = this.settings.getSnapshot()
     this.watching = true
     this.settings.update({ running: true })
     this.sync.setWatch({ status: 'watching', nextCheckAt: null })
-    const watch = this.atelier ? (s.write ? 'event.watchWrite' : 'event.watchDry') : this.calitate ? 'event.watchBetsy' : 'event.watchLab'
-    this.journal.event('info', message(watch, { seconds: s.intervalSec }))
+    this.announce('event.watchStarted')
     this.lastSnap = await this.snapAll()
-    if (this.calitate) await this.betsy?.tick()
-    else await this.runOnce('first')
-    if (this.watching) this.scheduleNext()
-    else this.finishStop() // «Стоп» нажали во время первого прогона
+    if (!this.betsyView) this.pending = 'first'
+    this.wake()
     return { ok: true }
+  }
+
+  /**
+   * Журнал очищен: идёт слежение — оно продолжается, и журнал не остаётся пустым до следующего изменения. Событие
+   * «слежение продолжается», а ближайшая проверка, не дожидаясь таймера, снова показывает текущее состояние, как
+   * при «Старте»: у цеха — прогон, у качества — окно Betsy и выделение.
+   */
+  journalCleared(): void {
+    if (!this.watching) return
+    this.announce('event.watchResumed')
+    if (this.betsyView) this.betsy?.forgetReported()
+    else this.pending ??= 'resume'
+    this.wake()
+  }
+
+  /** Событие о слежении (запущено, продолжается): что делает и как часто проверяет. */
+  private announce(code: 'event.watchStarted' | 'event.watchResumed'): void {
+    const s = this.settings.getSnapshot()
+    const mode = this.betsyView ? 'betsy' : s.write ? 'write' : 'dry'
+    this.journal.event('info', message(code, { mode: message(`event.watchMode.${mode}`), seconds: s.intervalSec }))
+  }
+
+  /**
+   * «Запись» начинается или встала в очередь (`SyncService`): у неё высший приоритет — идущая проверка Betsy
+   * прерывается, Betsy отвечает только «Записи». Прогоны слежения и так не начнутся, пока она не закончится.
+   */
+  yieldToWrite(): void {
+    if (this.ticking) this.betsy?.interrupt()
   }
 
   /**
@@ -184,24 +227,14 @@ export class ConsumWatcher {
     this.betsy?.stop()
   }
 
-  /** Таблицы, за которыми следим: Consum цеха или таблица лаборатории. */
-  private watchedFiles(): string[] {
-    const s = this.settings.getSnapshot()
-    const desk = deskOf(s.workplace)
-    if (!desk) return this.settings.consumFiles()
-    const file = desk === 'laborator' ? deskFile(s, desk) : ''
-    return file ? [file] : []
-  }
-
-  /** Прогон по изменившимся таблицам: синхронизация цеха или чтение таблицы лаборатории. */
+  /** Прогон синхронизации цеха: по всем Consum или только по изменившимся. */
   private runOnce(trigger: RunTrigger, only?: string[]): Promise<ActionResult> {
-    if (this.atelier) return this.sync.syncOnce({ apply: this.settings.getSnapshot().write, trigger, only })
-    return this.sync.readLaborator(trigger === 'changed' ? 'tableChanged' : trigger)
+    return this.sync.syncOnce({ apply: this.settings.getSnapshot().write, trigger, only })
   }
 
-  /** Снимок таблиц: файл → «время:размер» (`null` — недоступен). */
+  /** Снимок Consum цеха: файл → «время:размер» (`null` — недоступен). */
   private async snapAll(): Promise<Record<string, string | null>> {
-    const files = this.watchedFiles()
+    const files = this.atelier ? this.settings.consumFiles() : []
     const stamps = await Promise.all(files.map(fileStamp))
     return Object.fromEntries(files.map((f, i) => [f, stamps[i] ?? null]))
   }
@@ -219,14 +252,23 @@ export class ConsumWatcher {
     else this.finishStop()
   }
 
-  /** Сравнивает таблицы со снимком, запускает прогоны, затем (у цеха) мост с телефонами; у качества — просмотр Betsy. */
+  /** У качества — просмотр Betsy; у цеха — Consum сравниваются со снимком, идут прогоны, затем мост с телефонами. */
   private async check(): Promise<void> {
     this.sync.setWatch({ lastCheckAt: Date.now() })
-    // идёт печать из Betsy — доску не трогаем
-    if (this.calitate) return this.sync.getSnapshot().busy ? undefined : this.betsy?.tick()
-    const atelier = this.atelier
-    if (atelier && this.remote?.active() && !this.sync.getSnapshot().busy) await this.remote.refreshConsums()
+    // идёт прогон (печать из Betsy, «Запись», действие) или «Запись» ждёт очереди — слежение уступает: ни прогонов,
+    // ни доски Betsy; снимок таблиц не обновляется — изменения увидит следующая проверка
+    if (this.occupied) return
+    if (this.betsyView) return this.betsy?.tick()
+    // после «Старта» Consum только что скачаны (`readyToRead`) — второй раз не нужно
+    if (this.remote?.active() && this.pending !== 'first') await this.remote.refreshConsums()
     if (!this.watching) return
+    // первый прогон после «Старта» или после очистки журнала (занято — при следующей проверке)
+    const trigger = this.pending
+    if (trigger && !this.occupied) {
+      this.pending = null
+      this.lastSnap = await this.snapAll()
+      await this.runOnce(trigger)
+    }
     const cur = await this.snapAll()
     const changed: string[] = []
     for (const [f, v] of Object.entries(cur)) {
@@ -246,10 +288,13 @@ export class ConsumWatcher {
     const write = () => this.settings.getSnapshot().write
     if (changed.length) {
       await sleep(this.settings.getSnapshot().settleSec * 1000)
-      Object.assign(this.lastSnap, await this.snapAll())
-      if (this.watching) await this.runOnce('changed', changed)
+      // за паузу началась «Запись» — изменения остаются несверенными: их увидит проверка после неё
+      if (!this.watching || this.occupied) return
+      const seen = await this.snapAll()
+      const { error } = await this.runOnce('changed', changed)
+      // не начался: «Запись» успела раньше — тоже увидит проверка после неё
+      if (error?.code !== 'event.busy') Object.assign(this.lastSnap, seen)
     }
-    if (!atelier) return
     const pending = this.sync.getSnapshot().pending.filter((f) => !changed.includes(f))
     if (this.watching && pending.length && write() && (await this.editorsClosed(pending))) {
       await this.sync.syncOnce({ apply: true, trigger: 'retry', only: pending })
@@ -267,6 +312,7 @@ export class ConsumWatcher {
   /** Завершение остановки (после прогона, который шёл в момент «Стоп»). */
   private finishStop(): void {
     if (this.watching) return
+    this.pending = null
     this.betsy?.stop()
     this.sync.setWatch({ status: 'idle', nextCheckAt: null })
     this.journal.event('info', message('event.watchStopped'))

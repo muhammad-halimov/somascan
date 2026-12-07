@@ -1,8 +1,8 @@
 /**
  * Итог прогона в карточке журнала: строки-итоги (ошибка, отмена, откат, отложено, изменений нет, проверка после
- * записи, оригинал, бэкап) и разделы — последняя запись таблицы лаборатории, запись в рапорт Betsy, печать фиши
- * из Betsy (и не пройденные проверки), бирки с телефонов, разделённые колонки таблицы лаборатории, блоки Sarjele,
- * ID, закраска плавок в Probe, листы, нехватка стали, что требует внимания, предупреждения. Каждый раздел строится
+ * записи, бэкап) и разделы — последняя запись таблицы лаборатории, печать фиши из Betsy (не пройденные проверки
+ * и записанный в фишу результат лаборатории — своими разделами), бирки с телефонов, блоки Sarjele, ID, закраска
+ * плавок в Probe, листы, нехватка стали, что требует внимания, предупреждения. Каждый раздел строится
  * своим компонентом; пустой раздел не показывается.
  */
 import { useState, type ReactNode } from 'react'
@@ -10,7 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { useLocale, useMessages } from '@/app/i18n'
 import { stampTime } from '@/shared/backups'
 import { LAB_TITLES } from '@/shared/laborator'
-import { FISA_KIND_NAMES, isEmptySummary, type JournalRun, type RunSummary, type SummaryBetsy, type SummaryBetsyPrint, type SummaryBlock, type SummaryBridged, type SummaryId, type SummaryLabEntry, type SummaryShortage, type SummarySkip } from '@/shared/protocol'
+import { FISA_KIND_NAMES, isEmptySummary, type JournalRun, type RunSummary, type SummaryBetsyPrint, type SummaryBlock, type SummaryBridged, type SummaryFisaLab, type SummaryId, type SummaryLabEntry, type SummaryShortage, type SummarySkip } from '@/shared/protocol'
 
 /** Сколько пунктов раздела показывать до «ещё N». */
 const SHOWN = 5
@@ -24,9 +24,7 @@ const NOTHING = {
   'create-sheets': 'journal.nothingSheets',
   restore: 'journal.nothingSheets',
   bridge: 'journal.nothingBridge',
-  'lab-migrate': 'journal.nothingLab',
   'lab-read': 'journal.nothingLabRead',
-  'betsy-write': 'journal.nothingBetsy',
   'betsy-print': 'journal.nothingPrint',
 } as const satisfies Record<RunSummary['command'], string>
 
@@ -38,10 +36,10 @@ type ShownId = SummaryId & { action: Exclude<SummaryId['action'], 'created'> }
 /** Показывается ли действие с ID в разделе ID. */
 const isShownId = (x: SummaryId): x is ShownId => x.action !== 'created'
 
-/** Раздел карточки: заголовок и пункты (лишние — под «ещё N»); пунктов нет — раздела нет. */
-function Section({ title, tone, items }: { title: string; tone?: Tone; items: ReactNode[] }) {
+/** Раздел карточки: заголовок и пункты (лишние — под «ещё N», `whole` — все сразу); пунктов нет — раздела нет. */
+function Section({ title, tone, items, whole = false }: { title: string; tone?: Tone; items: ReactNode[]; whole?: boolean }) {
   const { t } = useTranslation('run')
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useState(whole)
   if (!items.length) return null
   const shown = all ? items : items.slice(0, SHOWN)
   return (
@@ -52,10 +50,48 @@ function Section({ title, tone, items }: { title: string; tone?: Tone; items: Re
           <li key={i}>{item}</li>
         ))}
       </ul>
-      {items.length > SHOWN && (
+      {items.length > SHOWN && !whole && (
         <button type="button" className="run-more" onClick={() => setAll(!all)}>
           {all ? t('journal.less') : t('journal.more', { n: items.length - SHOWN })}
         </button>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Серии и штрихкоды (DoP) элементов фиши — свёрнуто: заголовок и «показать»; раскрыто — таблица в две ровные
+ * колонки (числа одной ширины, по правому краю). Элементов нет — раздела нет.
+ */
+function BarcodesSection({ ids }: { ids: SummaryBetsyPrint['dops'] }) {
+  const { t } = useTranslation('run')
+  const [open, setOpen] = useState(false)
+  if (!ids.length) return null
+  return (
+    <div className="run-section">
+      <div className="run-section-title">
+        {t('journal.printIds', { n: ids.length })}{' '}
+        <button type="button" className="run-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? t('journal.less') : t('journal.showAll')}
+        </button>
+      </div>
+      {open && (
+        <table className="run-ids">
+          <thead>
+            <tr>
+              <th>{t('journal.serie')}</th>
+              <th>{t('journal.barcode')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ids.map((d, i) => (
+              <tr key={i}>
+                <td>{d.serie ?? '—'}</td>
+                <td>{d.dop}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
     </div>
   )
@@ -98,23 +134,25 @@ function LabEntrySection({ lab }: { lab: SummaryLabEntry }) {
   return <Section title={t('journal.labLatest', { row: lab.row })} items={items} />
 }
 
-/** Запись в рапорт Betsy: элемент рапорта, его строка в таблице лаборатории и записанное в строку результата. */
-function BetsyWriteSection({ betsy: b }: { betsy: SummaryBetsy }) {
+/** Результат лаборатории в фише: строка элемента в таблице лаборатории и записанное в строку результата фиши. */
+function FisaLabSection({ lab: b }: { lab: SummaryFisaLab }) {
   const { t } = useTranslation('run')
   const items = [
-    t('journal.betsyElement', { code: b.element, serie: b.serie || '—', cast: b.cast }),
     <>
-      {t('journal.betsyLab', { row: b.row, bulletin: b.bulletin })}
-      {b.others > 0 && <span className="run-dim"> · {t('journal.betsyOthers', { n: b.others })}</span>}
+      {t('journal.printLabRow', { row: b.row, bulletin: b.bulletin })}
+      {b.others > 0 && <span className="run-dim"> · {t('journal.printLabOthers', { n: b.others })}</span>}
     </>,
     <LabField name={b.column} value={b.value} />,
     <LabField name={LAB_TITLES.date} value={b.date} />,
     <LabSignature file={b.signature} />,
   ]
-  return <Section title={t('journal.betsy', { row: b.reportRow })} items={items} />
+  return <Section title={t('journal.printLab', { row: b.reportRow })} items={items} />
 }
 
-/** Печать фиши из Betsy: что выделено, тип и шаблон, фиша, подписи; не пройденные проверки — отдельным разделом. */
+/**
+ * Печать фиши из Betsy: что выделено, тип и шаблон, пройденные проверки, фиша, подписи; штрихкоды, результат
+ * лаборатории и не пройденные проверки — своими разделами.
+ */
 function PrintSections({ print: p }: { print: SummaryBetsyPrint }) {
   const { t } = useTranslation('run')
   const format = useMessages()
@@ -123,14 +161,18 @@ function PrintSections({ print: p }: { print: SummaryBetsyPrint }) {
     ...(p.kind
       ? [t('journal.printElement', { element: p.element || '—', serie: p.serie || '—', pcs: p.pcs, kind: FISA_KIND_NAMES[p.kind] }), t('journal.printTemplate', { template: p.template })]
       : [t('journal.printBoard', { pcs: p.pcs })]),
+    // пройденные проверки — всегда, наравне с остальным (не пройденные — своим разделом ниже)
+    t('journal.printPassed', { n: p.passed }),
     ...(p.file ? [t('journal.printFile', { file: p.file })] : []),
-    // подписи контролёра и цеха: у кого выбрана — её строки
+    // подписи технолога и цеха: у кого выбрана — её строки
     ...Object.entries(p.signed ?? {}).map(([signer, rows]) => t('journal.printSigned', { context: signer, rows: rows.join(', ') || '—' })),
-    ...(p.failed.length ? [] : [<span className="run-dim">{t('journal.printPassed', { n: p.passed })}</span>]),
   ]
   return (
     <>
-      <Section title={t('journal.print')} items={items} />
+      {/* пунктов немного — все сразу, ничего не прячется за «ещё» */}
+      <Section title={t('journal.print')} items={items} whole />
+      <BarcodesSection ids={p.dops} />
+      {p.lab && <FisaLabSection lab={p.lab} />}
       <Section title={t('journal.printFailed', { n: p.failed.length })} tone="err" items={p.failed.map(format)} />
     </>
   )
@@ -220,10 +262,8 @@ export function RunBody({ run, s }: { run: JournalRun; s: RunSummary }) {
       {s.deferred.length > 0 && <Line tone="warn">{t('journal.deferred', { list: list(s.deferred.map((d) => d.file)) })}</Line>}
       {nothing && <Line>{t(NOTHING[s.command])}</Line>}
       {s.lab && <LabEntrySection lab={s.lab} />}
-      {s.betsy && <BetsyWriteSection betsy={s.betsy} />}
       {s.print && <PrintSections print={s.print} />}
       <BridgedSection bridged={s.bridged} done={done} />
-      <Section title={done ? t('journal.splitDone') : t('journal.splitPlan')} items={s.split.map((x) => <><b>{x.column}</b> — {t('journal.splitItem', { n: x.cells })}</>)} />
       <BlocksSection blocks={s.blocks} done={done} />
       <IdsSection ids={s.ids} done={done} />
       <NamesSection title={done ? t('journal.closedDone') : t('journal.closedPlan')} names={s.closed} />
@@ -237,7 +277,6 @@ export function RunBody({ run, s }: { run: JournalRun; s: RunSummary }) {
       <Section title={t('journal.notes')} items={s.notes.map(format)} />
       <Section title={t('journal.problems')} tone="err" items={s.problems.map(format)} />
       {s.verified === true && <Line tone="ok">{t('journal.verified')}</Line>}
-      {s.original && <Line>{t('journal.original', { file: s.original })}</Line>}
       {s.backup && <Line>{t('journal.backup', { time: dateTime(stampTime(s.backup)) })}</Line>}
     </div>
   )

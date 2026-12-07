@@ -1,12 +1,12 @@
 /**
  * Запись таблицы лаборатории для рапорта Betsy: строка элемента рапорта с результатом — «Rc decofr.» у армированного,
- * «Rc transf.» у преднапряжённого (колонку выбирает `BetsyWriter` по виду фиши).
+ * «Rc transf.» у преднапряжённого (колонку выбирает `betsy/LabResult` по виду фиши).
  *
  * Строка подходит, если:
  *   - элемент тот же: «COD ELEMENT» рапорта («PO08-TIP1») — это «Simbol Element Prefabricat» строки («TIP 1»),
  *     перед ним — конец «Denum elem. pref.» («PREDALE POD PO 08»); пробелы, дефисы и точки не в счёт;
- *   - прочность, «Nr.bul.» и «Data» результата заполнены (прочность — число, дата — дата); пустые строки
- *     пропускаются;
+ *   - в ячейке результата есть прочность, «Nr.bul.» и «Data» («33.3↵1158B/03.11.2026», `parseResult`); пустые
+ *     и неразобранные ячейки пропускаются;
  *   - «Data» результата — не позже «TURNAT LA» рапорта и не раньше, чем за `DATE_WINDOW_DAYS` рабочих дня до него
  *     (выходные не в счёт, `dates`): тот же элемент бетонируют почти каждый день, старые строки не подходят.
  *     «Data turn. elem.» не используется.
@@ -18,10 +18,10 @@
  * РИСК: другой символ элемента в таблице и в рапорте (опечатка, «TIP1» против «TIP 2») — строка не находится,
  * в журнале — что искали.
  */
-import { cellValue, cleanValueText, columnLetters, exactNumber, type Scalar } from '../Cells'
-import { dateOf, workdaysBefore, workdaysBetween } from '../dates'
-import { ELEMENT_HEADERS, resultColumns, type ElementColumns } from './LabHeader'
-import type { LabLayout } from './LaboratorBook'
+import { cleanValueText, columnLetters, valueText, type Scalar } from '../Cells'
+import { workdaysBefore, workdaysBetween } from '../dates'
+import { ELEMENT_HEADERS, type ElementColumns } from './LabHeader'
+import { parseResult, type LabLayout } from './LaboratorBook'
 
 /** За сколько рабочих дней (выходные не в счёт) до «TURNAT LA» рапорта может быть «Data» результата. */
 export const DATE_WINDOW_DAYS = 3
@@ -103,8 +103,8 @@ export const valueLabel = (value: number): string => (Number.isInteger(value * 1
 
 /**
  * Подходящие строки — лучшая первой (см. описание модуля).
- * @param layout Таблица разделена, колонки элемента есть (`missingColumns` пуст).
- * @param column Колонка прочности результата («Rc decofr.», «Rc transf.»): справа — «Nr.bul.» и «Data».
+ * @param layout Колонки элемента есть (`missingColumns` пуст).
+ * @param column Колонка результата («Rc decofr.», «Rc transf.»).
  */
 export function findLabMatches(layout: LabLayout, query: LabQuery, column: number): LabMatch[] {
   const { sheet, header } = layout
@@ -112,15 +112,15 @@ export function findLabMatches(layout: LabLayout, query: LabQuery, column: numbe
   if (!query.code) return []
   // окно «Data»: от начала (за `DATE_WINDOW_DAYS` рабочих дней) по «TURNAT LA»; позже — не подходит, даже через выходные
   const [from, to] = [workdaysBefore(query.date, DATE_WINDOW_DAYS).getTime(), query.date.getTime()]
-  const at = (row: number, column: number): Scalar => (column ? cellValue(sheet.getCell(row, column)) : null)
-  const result = resultColumns(column)
+  const at = (row: number, column: number): Scalar => (column ? sheet.value(row, column) : null)
   const out: LabMatch[] = []
   for (let row = header + 1; row <= sheet.rowCount; row++) {
     if (!sameElement(query.code, cleanValueText(at(row, col.name)), cleanValueText(at(row, col.symbol)))) continue
-    // прочность — число или текст-число; неразделённая ячейка (текст) не подходит
-    const value = exactNumber(at(row, result.value))
-    const bulletin = cleanValueText(at(row, result.bulletin))
-    const date = dateOf(at(row, result.date))
+    // прочность, бюллетень и дата — в одной ячейке; без любой из частей результата нет
+    const parsed = parseResult(valueText(at(row, column)))
+    const value = parsed?.value ?? null
+    const bulletin = parsed?.bulletin ?? null
+    const date = parsed?.date ?? null
     if (value === null || !bulletin || !date || date.getTime() < from || date.getTime() > to) continue
     const series = cleanValueText(at(row, col.series))
     out.push({ row, cell: `${columnLetters(column)}${row}`, value, bulletin, date, days: workdaysBetween(date, query.date), serie: seriesContains(series, query.serie), project: sameProject(series, query.project) })

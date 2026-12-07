@@ -1,12 +1,12 @@
 /**
- * Вкладка «Главная»: рабочее место (цех / лаборатория / контроль качества — запоминается; во время слежения
- * не меняется), состояние слежения, «Старт / Стоп» и справа «Запись» (у каждого рабочего места: лаборатория пишет
- * результат в рапорт Betsy, контроль качества печатает фишу из Betsy; подтверждение — в окне системы), режим записи
- * (у цеха; лаборатория таблицу только читает, контроль качества только смотрит на Betsy) и журнал.
+ * Вкладка «Главная»: рабочее место (цех / контроль качества — запоминается; во время слежения не меняется),
+ * состояние слежения, «Старт / Стоп» и справа «Запись» (контроль качества печатает фишу из Betsy с подписями
+ * и результатом лаборатории; подтверждение — в окне системы), режим записи (у цеха; контроль качества на «Старт»
+ * только смотрит на Betsy) и журнал.
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ClockIcon, FactoryIcon, FlaskIcon, PlayIcon, QualityIcon, StopIcon, WriteDocIcon } from '@/components/icons/Icons'
+import { ClockIcon, FactoryIcon, PlayIcon, QualityIcon, StopIcon, WriteDocIcon } from '@/components/icons/Icons'
 import { Button } from '@/components/ui/Button'
 import { StatusBadge } from '@/components/ui/Layout'
 import { List, ListItem, Switch } from '@/components/ui/List'
@@ -20,7 +20,7 @@ import { Journal } from './Journal'
 import './run.css'
 
 /** Значки рабочих мест. */
-const WORKPLACE_ICONS: Record<Workplace, ReactNode> = { atelier: <FactoryIcon />, laborator: <FlaskIcon />, calitate: <QualityIcon /> }
+const WORKPLACE_ICONS: Record<Workplace, ReactNode> = { atelier: <FactoryIcon />, calitate: <QualityIcon /> }
 
 /** Секунды до `until` (обновляется дважды в секунду) или `null`, если срока нет. */
 function useCountdown(until: number | null): number | null {
@@ -45,8 +45,8 @@ export function RunScreen() {
   const left = useCountdown(on ? run.nextCheckAt : null)
   const tone = on ? 'success' : stopping ? 'info' : 'neutral'
   const atelier = isAtelier(settings.workplace)
-  // идёт «Запись» (или печать из Betsy) — её кнопка становится отменой
-  const writing = isCancellable(run.busy)
+  // идёт «Запись» (или печать из Betsy) или ждёт очереди — её кнопка становится отменой
+  const writing = isCancellable(run.busy) || !!run.queued
 
   return (
     <>
@@ -62,10 +62,13 @@ export function RunScreen() {
         <div className="hero-state">
           <StatusBadge tone={tone}>{on ? t('status.watching') : stopping ? t('status.stopping') : t('status.idle')}</StatusBadge>
           {run.busy && <StatusBadge tone="info">{t('status.busy', { what: format(triggerMessage(run.busy)) })}</StatusBadge>}
+          {run.queued && <StatusBadge tone="attention">{t('status.queued', { what: format(triggerMessage(run.queued)) })}</StatusBadge>}
           <span className="hero-meta">
-            {on && left !== null && (
+            {/* идёт прогон или ждёт «Запись» — проверки всё равно ждут их: отсчёт не показывается, строка не тесна */}
+            {on && left !== null && !run.busy && !run.queued && (
               <>
-                <ClockIcon /> {t('status.nextCheck', { seconds: left })}
+                <ClockIcon />
+                <span className="hero-meta-text">{t('status.nextCheck', { seconds: left })}</span>
               </>
             )}
             {!on && !stopping && run.lastRunAt && t('status.lastRun', { time: time(run.lastRunAt) })}
@@ -75,15 +78,15 @@ export function RunScreen() {
           <Button variant="tonal" className={`hero-button${on ? ' is-stop' : ''}`} icon={on || stopping ? <StopIcon /> : <PlayIcon />} disabled={stopping} onClick={() => void (on || stopping ? api.stop() : api.start())}>
             {on || stopping ? t('stop') : t('start')}
           </Button>
-          {/* «Запись» — у каждого рабочего места, в любой момент (и во время слежения), но не во время другого прогона;
-              подтверждение — в главном процессе (и из трея); нажата во время записи — отмена */}
+          {/* «Запись» — у каждого рабочего места, в любой момент (и во время слежения); идёт другой прогон — встаёт
+              первой в очередь; подтверждение — в главном процессе (и из трея); нажата во время записи — отмена */}
           <Button
             variant="tonal"
             className={`hero-button is-side${writing ? ' is-stop' : ''}`}
             icon={writing ? <StopIcon /> : <WriteDocIcon />}
             title={writing ? t('cancelHint') : t('writeHint', { context: settings.workplace })}
             busy={run.cancelling}
-            disabled={run.cancelling || (!!run.busy && !writing)}
+            disabled={run.cancelling}
             onClick={() => void (writing ? api.cancelWrite() : api.writeBetsy())}
           >
             {writing ? t('cancel') : t('write')}

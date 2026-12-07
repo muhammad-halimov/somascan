@@ -92,25 +92,36 @@ test('замок на копии Probe для телефонов: по умол�
 
 test('рабочее место: по умолчанию цех; сохранённое разбирается, испорченное — по умолчанию', () => {
   assert.equal(DEFAULT_SETTINGS.workplace, 'atelier')
-  assert.equal(parseSettings({ workplace: 'laborator' }).workplace, 'laborator')
+  assert.equal(parseSettings({ workplace: 'laborator' }).workplace, 'calitate', 'лаборатория перешла к контролю качества')
   assert.equal(parseSettings({ workplace: 'calitate' }).workplace, 'calitate')
   assert.equal(parseSettings({ workplace: 'склад' }).workplace, 'atelier')
 })
 
-test('лаборатория и контроль качества: своё место хранения без Google Drive и своя таблица у каждого места', () => {
+test('контроль качества: своё место хранения без Google Drive, таблица лаборатории — своя у каждого места', () => {
   const empty = { target: 'local', files: { local: '', smb: '' } }
-  assert.deepEqual(DEFAULT_SETTINGS.desks, { laborator: empty, calitate: empty })
+  assert.deepEqual(DEFAULT_SETTINGS.desks, { calitate: empty })
   const lab = '\\\\srv\\Lab\\Laborator.xlsx'
-  const s = parseSettings({ target: 'googleDrive', desks: { laborator: { target: 'smb', files: { smb: lab, local: 5 } }, calitate: { files: { local: '/q/Calitate.xlsx' } } } })
+  const s = parseSettings({ target: 'googleDrive', desks: { calitate: { target: 'smb', files: { smb: lab, local: 5 } } } })
   assert.equal(s.target, 'googleDrive', 'место хранения цеха не тронуто')
-  assert.equal(s.desks.laborator.target, 'smb')
-  assert.equal(deskFile(s, 'laborator'), lab)
-  assert.equal(s.desks.laborator.files.local, '', 'испорченный путь — пусто')
-  assert.equal(deskFile(s, 'calitate'), '/q/Calitate.xlsx')
-  assert.equal(parseSettings({ desks: { laborator: { target: 'googleDrive' } } }).desks.laborator.target, 'local', 'Google Drive у лаборатории нет')
-  const merged = mergeSettings(s, { desks: { laborator: { ...s.desks.laborator, target: 'local' } } })
-  assert.equal(merged.desks.laborator.files.smb, lab, 'смена места не стирает таблицы')
-  assert.equal(merged.desks.calitate.files.local, '/q/Calitate.xlsx', 'другое рабочее место не тронуто')
-  assert.deepEqual(parseSettings({ laborator: { target: 'smb', files: { smb: lab } } }).desks.laborator.files.smb, lab, 'поле первой версии')
-  assert.equal(parseSettings({ locked: { laborator: true, calitate: true } }).locked.calitate, true)
+  assert.equal(s.desks.calitate.target, 'smb')
+  assert.equal(deskFile(s, 'calitate'), lab)
+  assert.equal(s.desks.calitate.files.local, '', 'испорченный путь — пусто')
+  assert.equal(parseSettings({ desks: { calitate: { target: 'googleDrive' } } }).desks.calitate.target, 'local', 'Google Drive у контроля качества нет')
+  const merged = mergeSettings(s, { desks: { calitate: { ...s.desks.calitate, target: 'local' } } })
+  assert.equal(merged.desks.calitate.files.smb, lab, 'смена места не стирает таблицы')
+  assert.equal(parseSettings({ locked: { laborator: false } }).locked.laborator, false)
+})
+
+test('прежняя «Лаборатория»: её таблица, подпись и рабочее место переходят к контролю качества', () => {
+  const lab = '/t/Laborator.xlsx'
+  // таблица лаборатории была на сетевом диске, у качества место хранения — этот компьютер и таблицы не было
+  const moved = parseSettings({ workplace: 'laborator', desks: { laborator: { target: 'smb', files: { smb: lab }, signature: '/sig/lab.png' }, calitate: { target: 'local', files: { local: '/q/Calitate.xlsx' } } } })
+  assert.equal(moved.workplace, 'calitate')
+  assert.equal(moved.signatures.laborator, '/sig/lab.png')
+  assert.deepEqual(moved.desks.calitate, { target: 'local', files: { local: '/q/Calitate.xlsx', smb: lab } }, 'свой путь качества не затирается, путь лаборатории — в своём месте')
+  // у качества пути нет — берётся тот, с которым работала лаборатория
+  const taken = parseSettings({ desks: { laborator: { target: 'smb', files: { smb: lab } } } })
+  assert.equal(deskFile(taken, 'calitate'), lab)
+  assert.equal(taken.desks.calitate.target, 'local')
+  assert.equal(deskFile(parseSettings({ laborator: { target: 'smb', files: { smb: lab } } }), 'calitate'), lab, 'поле первой версии')
 })

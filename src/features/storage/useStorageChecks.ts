@@ -1,6 +1,6 @@
 /**
- * Данные вкладки «Хранилище» из главного процесса: проверка таблиц (`useFileChecks`), проверка рапорта Betsy
- * (`useBetsyCheck`) и подключение сетевого диска (`useShare`). Проверки идут при открытии вкладки и после правки
+ * Данные вкладки «Хранилище» из главного процесса: проверка таблиц (`useFileChecks`), проверка директории рапортов
+ * Betsy (`useBetsyCheck`) и подключение сетевого диска (`useShare`). Проверки идут при открытии вкладки и после правки
  * (с паузой, чтобы не проверять на каждую букву); ответ устаревшего запроса (поле успели поменять) отбрасывается.
  */
 import { useEffect, useRef, useState } from 'react'
@@ -21,9 +21,6 @@ export interface FileRow {
 
 /** Итог проверки: `busy` — идёт, `undefined` — не проверялось. */
 export type FileCheck = CheckResult | 'busy' | undefined
-
-/** Что задаёт поле рапортов Betsy: директорию рапортов, рапорт вручную или директорию, куда ложится фиша. */
-export type BetsyKind = 'dir' | 'file' | 'output'
 
 /** Пауза после правки пути перед проверкой, мс. */
 const CHECK_DELAY_MS = 450
@@ -65,28 +62,28 @@ export function useFileChecks(rows: FileRow[], extraKey: string, enabled: boolea
 }
 
 /**
- * Проверка рапорта Betsy: при открытии вкладки и после правки пути или переключателя «Вручную» (с паузой). Пусто —
- * без итога (рапорт необязателен); недоступно (`enabled: false`) — не проверяется.
+ * Проверка директории рапортов Betsy: при открытии вкладки и после правки пути (с паузой). Пусто — без итога;
+ * недоступно (`enabled: false`) — не проверяется.
  */
-export function useBetsyCheck(source: string, kind: BetsyKind, enabled: boolean) {
+export function useBetsyCheck(dir: string, enabled: boolean) {
   const [check, setCheck] = useState<FileCheck>()
   const request = useRef(0)
   const run = async () => {
     const id = ++request.current
     setCheck('busy')
-    const r = kind === 'output' ? await api.checkBetsyDir(source) : await api.checkBetsy(source, kind === 'file')
+    const r = await api.checkBetsyDir(dir)
     if (id === request.current) setCheck(r)
   }
-  // `run` берёт те же `source` и `kind`: зависимостей у эффекта больше нет
+  // `run` берёт тот же `dir`: зависимостей у эффекта больше нет
   useEffect(() => {
     ++request.current
-    if (!enabled || !source) {
+    if (!enabled || !dir) {
       setCheck(undefined)
       return
     }
     const timer = window.setTimeout(() => void run(), CHECK_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [source, kind, enabled])
+  }, [dir, enabled])
   return { check, run }
 }
 

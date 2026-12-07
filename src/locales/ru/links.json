@@ -2,7 +2,7 @@
   "intro": "Проекты Consum связаны с листами Sarjele, элементы — с блоками.",
   "needFiles": "Сначала укажите Consum, Sarjele и Probe во вкладке «Хранилище».",
   "rescan": "Перечитать файлы",
-  "scanning": "Читаю файлы…",
+  "scanning": "Чтение файлов…",
   "busy": "{{what}}…",
   "projects": {
     "title": "Проекты",

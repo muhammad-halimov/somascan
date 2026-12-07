@@ -10,7 +10,6 @@
     "account": "Cont",
     "location": "Locație",
     "hint": "Folderul partajat e opțional. Tabelele — mai jos, cu pictograma de folder.",
-    "hintReports": "Folderul partajat este opțional. Alegeți folderul rapoartelor mai jos cu pictograma dosarului.",
     "host": "Server",
     "hostPlaceholder": "server, 10.0.0.5 sau 10.0.0.5:445",
     "share": "Folder partajat",
@@ -45,18 +44,12 @@
   "betsy": {
     "title": "Rapoarte Betsy",
     "dir": "Folderul rapoartelor Betsy",
-    "file": "Raport Betsy",
-    "manual": "Manual",
-    "manualHint": "Alegeți un raport anume în locul celui mai recent",
     "pickDir": "Alege folderul",
-    "pickFile": "Alege raportul",
-    "check": "Verifică raportul",
+    "check": "Verifică directorul",
     "checking": "Se verifică…",
     "unlock": "Deblocați calea rapoartelor pentru editare",
     "lock": "Blocați calea rapoartelor",
-    "hint": "„Scriere” — în cel mai recent raport din folder.",
-    "hintManual": "„Scriere” — în raportul ales.",
-    "hintOutput": "„Scriere” pune aici fișa din Betsy."
+    "hint": "„Scriere” pune aici fișa din Betsy."
   },
   "files": {
     "title": "Tabele",
@@ -67,7 +60,6 @@
     "sarjele": "Sarjele din elemente",
     "probe": "Probe otel (registrul de probe)",
     "laborator": "Tabelul de coeficienți",
-    "calitate": "Tabelul de calitate",
     "unlock": "Deblocați calea tabelului pentru editare",
     "lock": "Blocați calea tabelului",
     "pick": "Alege fișierul",

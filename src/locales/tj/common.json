@@ -9,5 +9,16 @@
   "theme": {
     "toLight": "Мавзӯи равшан",
     "toDark": "Мавзӯи торик"
+  },
+  "viewer": {
+    "close": "Пӯшидан",
+    "closeLabel": "Пӯшидани намоиш",
+    "controls": "Андоза",
+    "zoomOut": "Хурд",
+    "zoomOutLabel": "Хурд кардан",
+    "zoomIn": "Калон",
+    "zoomInLabel": "Калон кардан",
+    "reset": "Аз нав",
+    "resetLabel": "Бозгардонии андоза"
   }
 }

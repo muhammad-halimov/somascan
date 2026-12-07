@@ -10,7 +10,6 @@
     "account": "Account",
     "location": "Location",
     "hint": "The shared folder is optional. Pick the tables below with the folder icon.",
-    "hintReports": "The shared folder is optional. Choose the reports folder below with the folder icon.",
     "host": "Server",
     "hostPlaceholder": "server, 10.0.0.5 or 10.0.0.5:445",
     "share": "Shared folder",
@@ -45,18 +44,12 @@
   "betsy": {
     "title": "Betsy reports",
     "dir": "Betsy reports folder",
-    "file": "Betsy report",
-    "manual": "Manual",
-    "manualHint": "Choose a specific report instead of the latest one",
     "pickDir": "Choose folder",
-    "pickFile": "Choose report",
-    "check": "Check the report",
+    "check": "Check the folder",
     "checking": "Checking…",
     "unlock": "Unlock the reports path to edit it",
     "lock": "Lock the reports path",
-    "hint": "“Write” goes to the latest report in the folder.",
-    "hintManual": "“Write” goes to the chosen report.",
-    "hintOutput": "“Write” puts the product sheet from Betsy here."
+    "hint": "“Write” puts the product sheet from Betsy here."
   },
   "files": {
     "title": "Tables",
@@ -67,7 +60,6 @@
     "sarjele": "Sarjele din elemente",
     "probe": "Probe otel (sample log)",
     "laborator": "Coefficient table",
-    "calitate": "Quality table",
     "unlock": "Unlock the table path to edit it",
     "lock": "Lock the table path",
     "pick": "Choose file",

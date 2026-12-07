@@ -4,12 +4,13 @@
  *
  *   sync.mjs [--apply] [--migrate] [--scan] [--create-sheets] <Consum.xlsx> <Sarjele.xlsx> <Probe.xlsx>
  *   sync.mjs --restore [метка] <Sarjele.xlsx> <Probe.xlsx> [Consum.xlsx…]
- *   sync.mjs --restore [метка] --laborator <таблица>   (откат таблицы лаборатории; у контроля качества таблиц нет)
+ *   sync.mjs --restore [метка] --laborator <Laborator.xlsx>       (откат таблицы лаборатории)
  *   sync.mjs --bridge [--apply] <копия Probe.xlsx> <Probe.xlsx>   (бирки с телефонов, см. `ProbeBridge`)
- *   sync.mjs --laborator --migrate [--apply] <Laborator.xlsx>     (миграция таблицы лаборатории, см. `laborator/`)
  *   sync.mjs --laborator --read <Laborator.xlsx>                  (последняя запись таблицы лаборатории — в журнал)
- *   sync.mjs --laborator --betsy <Laborator.xlsx> <рапорт.docx>   (результат лаборатории — в рапорт Betsy, см. `betsy/`)
- *   sync.mjs --calitate --print [--apply] <директория рапортов>   (печать фиши из Betsy, см. `betsy/print/`)
+ *   sync.mjs --print [--apply] <директория рапортов> [<Laborator.xlsx>]
+ *                                                                 (печать фиши из Betsy с подписями и результатом
+ *                                                                 лаборатории из её таблицы, см. `betsy/print/`)
+ *   … --standby                                                   (запасной запуск: начать по строке `go` в stdin)
  *
  * Окружение:
  *   PROJECTS_CFG      проекты программы (JSON: name, aliases, sheet, prefix, enabled, create)
@@ -21,14 +22,14 @@
  *   LINKS             путь к links.json (ручные привязки)
  *   JSON_OUT          куда записать итог в JSON
  *   GUARD_OPEN_FILES  «0» — писать и в файлы, открытые в редакторе
- *   SIGNATURE         подпись рабочего места (PNG): лаборанта — для чтения таблицы лаборатории и записи в рапорт
- *                     Betsy, контролёра — для фиши из Betsy
+ *   SIGNATURE         подпись (PNG): технолога — для фиши из Betsy, лаборанта — для чтения таблицы лаборатории
  *   SIGNATURE_ATELIER подпись цеха (PNG) — в строки «Sef atelier carcase armatura» фиши из Betsy
+ *   SIGNATURE_LAB     подпись лаборанта (PNG) — в строку результата лаборатории фиши из Betsy
  */
 import path from 'node:path'
 import { isBackupStamp } from '@/shared/backups'
 import { ENGINE_ENV, ENGINE_FLAG } from '@/shared/protocol'
-import { DEFAULT_SETTINGS, DESKS, isOneOf, isRecord, RULES, type Desk, type HeatRule } from '@/shared/settings'
+import { DEFAULT_SETTINGS, isOneOf, isRecord, RULES, type HeatRule } from '@/shared/settings'
 
 /** Проект в настройках движка. */
 export interface EngineProject {
@@ -43,13 +44,7 @@ export interface EngineProject {
 }
 
 /** Что делает прогон. */
-export type EngineCommand = 'sync' | 'scan' | 'create-sheets' | 'restore' | 'bridge' | 'lab-migrate' | 'lab-read' | 'betsy-write' | 'betsy-print'
-
-/** Таблица рабочего места с одной таблицей (`--laborator <файл>`, `--calitate <файл>`). */
-export interface DeskTable {
-  kind: Desk
-  file: string
-}
+export type EngineCommand = 'sync' | 'scan' | 'create-sheets' | 'restore' | 'bridge' | 'lab-read' | 'betsy-print'
 
 /** Параметры прогона. */
 export interface EngineOptions {
@@ -58,23 +53,24 @@ export interface EngineOptions {
   apply: boolean
   /** Цех (`--migrate`): только привязать существующие блоки, новых не создавать. */
   migrateOnly: boolean
-  /** Лаборатория (`--laborator --migrate`): миграция таблицы запрошена. */
-  migrateTable: boolean
   consum: string
   sarjele: string
   probe: string
-  /** Для отката: метка и Consum. */
-  restore: { stamp: string | null; consums: string[] } | null
+  /** Для отката: метка, Consum и что откатывается — таблица лаборатории (`lab`) или таблицы цеха. */
+  restore: { stamp: string | null; consums: string[]; lab: boolean } | null
   /** Для моста с телефонами: скачанная копия Probe с Google Drive. */
   copy: string
-  /** Таблица рабочего места с одной таблицей (миграция и чтение таблицы лаборатории, откат) или `null` — таблицы цеха. */
-  desk: DeskTable | null
-  /** Подпись рабочего места (PNG: лаборанта, контролёра) или пусто. */
+  /**
+   * Таблица лаборатории (.xlsx или .xls): у её команд (`--laborator`: чтение, откат) — она сама, у печати фиши — откуда
+   * брать результат; пусто — не задана (команды цеха; печать — без результата лаборатории).
+   */
+  lab: string
+  /** Подпись (PNG): технолога — при печати фиши, лаборанта — при чтении таблицы лаборатории; или пусто. */
   signature: string
   /** Подпись цеха (PNG) для фиши из Betsy или пусто. */
   atelierSignature: string
-  /** Запись в рапорт Betsy: сам рапорт; иначе пусто. */
-  betsyReport: string
+  /** Подпись лаборанта (PNG) для фиши из Betsy или пусто. */
+  labSignature: string
   /** Печать фиши из Betsy: директория рапортов; иначе пусто. */
   betsyDir: string
   projects: EngineProject[]
@@ -92,6 +88,8 @@ export interface EngineOptions {
   linksFile: string
   jsonOut: string | null
   guardOpenFiles: boolean
+  /** Запасной запуск (`--standby`): не начинать, пока главный процесс не разрешит (`ENGINE_GO`). */
+  standby: boolean
 }
 
 /** Значение переменной окружения «выключено» (`AUTO_PROJECTS`, `GUARD_OPEN_FILES`). */
@@ -102,9 +100,6 @@ const DEFAULT_LINKS = 'links.json'
 
 /** Флаги — не пути. */
 const FLAGS = new Set<string>(Object.values(ENGINE_FLAG))
-
-/** Рабочее место с одной таблицей по флагу `--laborator` / `--calitate` или `null`. */
-const deskFlag = (argv: readonly string[]): Desk | null => DESKS.find((d) => argv.includes(ENGINE_FLAG[d])) ?? null
 
 /** Разбирает проекты из PROJECTS_CFG. */
 function parseProjects(raw: string | undefined): EngineProject[] {
@@ -150,16 +145,15 @@ export function parseEngineOptions(argv: readonly string[], env: NodeJS.ProcessE
     command: 'sync',
     apply: has(ENGINE_FLAG.apply),
     migrateOnly: false,
-    migrateTable: false,
     consum: '',
     sarjele: '',
     probe: '',
     restore: null,
     copy: '',
-    desk: null,
+    lab: '',
     signature: env[ENGINE_ENV.signature] || '',
     atelierSignature: env[ENGINE_ENV.atelierSignature] || '',
-    betsyReport: '',
+    labSignature: env[ENGINE_ENV.labSignature] || '',
     betsyDir: '',
     projects: parseProjects(env[ENGINE_ENV.projects]),
     autoProjects: env[ENGINE_ENV.autoProjects] !== OFF,
@@ -173,25 +167,30 @@ export function parseEngineOptions(argv: readonly string[], env: NodeJS.ProcessE
     linksFile: env[ENGINE_ENV.links] || DEFAULT_LINKS,
     jsonOut: env[ENGINE_ENV.jsonOut] || null,
     guardOpenFiles: env[ENGINE_ENV.guardOpenFiles] !== OFF,
+    standby: has(ENGINE_FLAG.standby),
   }
-  const desk = deskFlag(argv)
+  // команды таблицы лаборатории (чтение, откат)
+  const lab = has(ENGINE_FLAG.laborator)
   const paths = argv.filter((a) => !FLAGS.has(a))
   if (has(ENGINE_FLAG.restore)) {
     const pos = argv.filter((a) => !a.startsWith('--'))
     const stamp = isBackupStamp(pos[0] ?? '') ? pos.shift()! : null
-    if (desk) return { ...base, command: 'restore', restore: { stamp, consums: [] }, desk: { kind: desk, file: pos[0] ?? '' } }
+    if (lab) return { ...base, command: 'restore', restore: { stamp, consums: [], lab: true }, lab: pos[0] ?? '' }
     const [sarjele = '', probe = '', ...consums] = pos
-    return { ...base, command: 'restore', sarjele, probe, restore: { stamp, consums } }
+    return { ...base, command: 'restore', sarjele, probe, restore: { stamp, consums, lab: false } }
   }
   if (has(ENGINE_FLAG.bridge)) {
     const [copy = '', probe = ''] = paths
     return { ...base, command: 'bridge', probe, copy }
   }
-  if (desk) {
-    const [file = '', report = ''] = paths
-    if (has(ENGINE_FLAG.print)) return { ...base, command: 'betsy-print', desk: { kind: desk, file: '' }, betsyDir: file }
-    if (has(ENGINE_FLAG.betsy)) return { ...base, command: 'betsy-write', desk: { kind: desk, file }, betsyReport: report }
-    return { ...base, command: has(ENGINE_FLAG.read) ? 'lab-read' : 'lab-migrate', desk: { kind: desk, file }, migrateTable: has(ENGINE_FLAG.migrate) }
+  if (has(ENGINE_FLAG.print)) {
+    const [dir = '', table = ''] = paths
+    return { ...base, command: 'betsy-print', betsyDir: dir, lab: table }
+  }
+  if (lab) {
+    const [file = ''] = paths
+    // команда таблицы лаборатории — только чтение (`--read`); без него таблица не задана — ошибка использования
+    return { ...base, command: 'lab-read', lab: has(ENGINE_FLAG.read) ? file : '' }
   }
   const [consum = '', sarjele = '', probe = ''] = paths
   const command: EngineCommand = has(ENGINE_FLAG.createSheets) ? 'create-sheets' : has(ENGINE_FLAG.scan) ? 'scan' : 'sync'

@@ -1,6 +1,7 @@
 /*
- * Анимации: появление содержимого вкладки (`anim-enter`, элемент монтируется заново через `key`) и спиннер.
- * Режим заполнения — backwards: конечный кадр равен обычным стилям.
+ * Анимации: появление содержимого вкладки (`anim-enter`, элемент монтируется заново через `key`), спиннер,
+ * появление и закрытие просмотра изображения (фон и сам просмотр). Режим заполнения появления — backwards:
+ * конечный кадр равен обычным стилям.
  */
 @keyframes content-enter {
   from { opacity: 0; transform: translateY(8px); }
@@ -11,4 +12,22 @@
   to { transform: rotate(360deg); }
 }
 
-.anim-enter { animation: content-enter 240ms cubic-bezier(.2, .75, .25, 1) backwards; }
+@keyframes backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes backdrop-exit {
+  to { opacity: 0; }
+}
+
+@keyframes modal-enter {
+  from { opacity: 0; transform: translateY(12px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes modal-exit {
+  to { opacity: 0; transform: translateY(8px) scale(.99); }
+}
+
+.anim-enter { animation: content-enter 240ms var(--ease-enter) backwards; }

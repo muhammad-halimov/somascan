@@ -1,19 +1,17 @@
 /**
- * Рапорты Betsy на вкладке «Хранилище»: директория рапортов («Запись» пишет в последний рапорт в ней) или,
- * с переключателем «Вручную» справа в заголовке, конкретный рапорт; у контроля качества — директория, куда ложится
- * фиша из Betsy («Вручную» нет). Замок, выбор директории (рапорта) и проверка — как у таблиц; итог проверки —
- * последний рапорт и его элемент (путь пуст — строки итога нет). У Google Drive — путь на этом компьютере.
+ * Рапорты Betsy на вкладке «Хранилище» (контроль качества): директория, куда «Запись» кладёт фишу из Betsy.
+ * Замок, выбор директории и проверка — как у таблиц; итог проверки — есть ли директория, можно ли в неё писать
+ * и сколько в ней рапортов (путь пуст — строки итога нет). У каждого места хранения путь свой.
  */
 import { useTranslation } from 'react-i18next'
 import { FileIcon, FolderIcon } from '@/components/icons/Icons'
 import { ActionTextInput } from '@/components/ui/Inputs'
 import { Field, FormSection } from '@/components/ui/Layout'
-import { Switch } from '@/components/ui/List'
 import { api, settingsStore } from '@/app/state'
-import { betsyManual, isBetsyOutput, type AppSettings, type StorageTarget } from '@/shared/settings'
+import type { AppSettings, StorageTarget } from '@/shared/settings'
 import { CheckStatus, checkAction, lockAction } from './fieldParts'
-import { BETSY_DIR, BETSY_REPORT, cleanPath, examplePath } from './paths'
-import { useBetsyCheck, type BetsyKind } from './useStorageChecks'
+import { BETSY_DIR, cleanPath, examplePath } from './paths'
+import { useBetsyCheck } from './useStorageChecks'
 
 /** Свойства `BetsySection`. */
 interface BetsySectionProps {
@@ -24,54 +22,36 @@ interface BetsySectionProps {
   windows: boolean
   /** Папка «Документы» этого компьютера — пример локального пути. */
   documents: string
-  /** Сетевой диск не подключён: рапорты на нём недоступны. */
+  /** Сетевой диск не подключён: директория на нём недоступна. */
   offline: boolean
 }
 
-/** Рапорты Betsy: путь к директории или рапорту под замком, выбор и проверка. */
+/** Директория рапортов Betsy: путь под замком, выбор и проверка. */
 export function BetsySection({ settings, target, windows, documents, offline }: BetsySectionProps) {
   const { t } = useTranslation('storage')
-  const { dirs, files } = settings.betsy
-  const output = isBetsyOutput(settings.workplace)
-  const manual = betsyManual(settings)
-  const kind: BetsyKind = output ? 'output' : manual ? 'file' : 'dir'
-  const value = manual ? files[target] : dirs[target]
+  const { dirs } = settings.betsy
+  const value = dirs[target]
   const locked = settings.locked.betsy
-  const { check, run } = useBetsyCheck(value, kind, !offline)
-  const setValue = (v: string) => settingsStore.update({ betsy: manual ? { files: { ...files, [target]: v } } : { dirs: { ...dirs, [target]: v } } })
+  const { check, run } = useBetsyCheck(value, !offline)
+  const setValue = (v: string) => settingsStore.update({ betsy: { dirs: { ...dirs, [target]: v } } })
   const pick = async () => {
     const p = await api.pickBetsy()
     if (p) setValue(p)
   }
-  // пример: директория «Betsy» в общей папке или в «Документах», вручную — рапорт в ней
-  const placeholder = examplePath(settings, target, windows, documents, BETSY_DIR, ...(manual ? [BETSY_REPORT] : []))
-  const hint = { dir: t('betsy.hint'), file: t('betsy.hintManual'), output: t('betsy.hintOutput') }[kind]
   return (
-    <FormSection
-      title={t('betsy.title')}
-      icon={<FileIcon />}
-      hint={hint}
-      action={
-        // переключатель — справа в заголовке, как переключатели «Устройств»; у директории, куда ложится фиша, его нет
-        !output && (
-          <button type="button" role="switch" aria-checked={manual} className="section-switch" title={t('betsy.manualHint')} disabled={offline || locked} onClick={() => settingsStore.update({ betsy: { manual: !manual } })}>
-            <span>{t('betsy.manual')}</span>
-            <Switch on={manual} />
-          </button>
-        )
-      }
-    >
+    <FormSection title={t('betsy.title')} icon={<FileIcon />} hint={t('betsy.hint')}>
       <div className="file-field">
-        <Field label={manual ? t('betsy.file') : t('betsy.dir')}>
+        <Field label={t('betsy.dir')}>
           <ActionTextInput
-            placeholder={placeholder}
+            // пример: директория «Betsy» в общей папке или в «Документах»
+            placeholder={examplePath(settings, target, windows, documents, BETSY_DIR)}
             value={value}
             onChange={(v) => setValue(cleanPath(v))}
             locked={locked}
             disabled={offline}
             action={[
               lockAction(settings, 'betsy', t, 'betsy'),
-              { icon: <FolderIcon />, label: manual ? t('betsy.pickFile') : t('betsy.pickDir'), disabled: locked, onClick: () => void pick() },
+              { icon: <FolderIcon />, label: t('betsy.pickDir'), disabled: locked, onClick: () => void pick() },
               checkAction(check, <FileIcon />, t('betsy.check'), !value, () => void run()),
             ]}
           />

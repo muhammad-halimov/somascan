@@ -15,6 +15,7 @@ import { parseEngineOptions } from '../src/engine/EngineOptions'
 import { MemorySink } from '../src/engine/RunReport'
 import { SyncEngine } from '../src/engine/SyncEngine'
 import type { RunSummary } from '../src/shared/protocol'
+import { xlsBytes, type XlsValue } from './xlsWriter'
 
 /** Название проекта и листа. */
 export const PROJECT = 'PROIECT TEST'
@@ -183,4 +184,59 @@ export function png(width: number, height: number): Buffer {
   ihdr.set([8, 6, 0, 0, 0], 8)
   const rows = Buffer.concat(Array.from({ length: height }, (_, y) => Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 4, y === height >> 1 ? 0xff : 0)])))
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
+
+// ── Таблица лаборатории ──────────────────────────────────────────────────────
+
+/** День 2026 года (по умолчанию — ноября) в полночь UTC. */
+export const day = (d: number, m = 11) => new Date(Date.UTC(2026, m - 1, d))
+
+/** Шапка таблицы лаборатории (строка 5), как в настоящей: результат — прочность, бюллетень и дата в одной ячейке. */
+export const LAB_HEAD = ['Data turn. elem.', 'Obiectul \nNr.Proiect', 'Denum \nelem. pref.', 'Simbol\nElement\nPrefabricat', 'Nr.\nproba', 'Seria elem\nPrefabricat', 'Clasa beton', 'Rc decofr.\nNr.bul./\nData', 'Rci transf.\nNr.bul./\nData', 'Rc transf.\nNr.bul./\nData', 'Rc livrare\nNr.bul./\nData', 'Rc 28 zile', 'Nr.bul./Data', 'OBSERVATII\nTIP ADITIV']
+
+/** Ячейки листа: заголовок, шапка в строке 5 и строки с 6-й (`rows[i]` — строка `6 + i`). */
+export function labCells(rows: ReadonlyArray<Record<string, XlsValue>>): Record<string, XlsValue> {
+  const cells: Record<string, XlsValue> = { A1: 'SOMACO GRUP PREFABRICATE SRL' }
+  LAB_HEAD.forEach((h, i) => (cells[`${String.fromCharCode(65 + i)}5`] = h))
+  rows.forEach((values, i) => {
+    for (const [column, value] of Object.entries(values)) cells[`${column}${6 + i}`] = value
+  })
+  return cells
+}
+
+/** Книга с листом «Sheet1» из ячеек: `.xls` — Excel 97–2003 (`xlsWriter`), иначе .xlsx (ExcelJS). */
+export async function writeCells(file: string, cells: Record<string, XlsValue>): Promise<void> {
+  if (file.toLowerCase().endsWith('.xls')) {
+    fs.writeFileSync(file, xlsBytes([{ name: 'Sheet1', cells }]))
+    return
+  }
+  const wb = new ExcelJS.Workbook()
+  const ws = wb.addWorksheet('Sheet1')
+  for (const [address, value] of Object.entries(cells)) ws.getCell(address).value = typeof value === 'object' && !(value instanceof Date) ? value.formula : value
+  await wb.xlsx.writeFile(file)
+}
+
+/**
+ * Таблица лаборатории для фиши (шапка в строке 5, как настоящая): «Rc decofr.» — H, «Rci transf.» — I,
+ * «Rc transf.» — J; результат — одной ячейкой «прочность↵бюллетень/дата». `.xls` — книгой Excel 97–2003.
+ */
+export async function writeLaborator(file: string): Promise<void> {
+  const po08 = 'PREDALE POD \nPO 08'
+  // «Data turn. elem.» (A) не в счёт: у подходящих строк она нарочно далеко, у неподходящей — в окне
+  await writeCells(file, labCells([
+    // 6: «Data» (ср 28.10) за 4 рабочих дня до «TURNAT LA» (вт 03.11) — не подходит; до пн 02.11 — 3, подходит
+    { A: day(2), C: po08, D: 'TIP 1', F: '92/8752-P-1-1323÷1350', H: '36.1\n1151B/28.10.2026' },
+    // 7: другой элемент (TIP 1f)
+    { A: day(2), C: po08, D: 'TIP 1f', F: '92/8752-P-1f-26;27;28', H: '30.1\n1158B/03.11.2026' },
+    // 8: подходит, серии рапорта нет
+    { A: day(1, 1), C: po08, D: 'TIP 1', F: '92/8752-P-1-1351÷1378', H: '33.3\n1158B/03.11.2026' },
+    // 9: другой мост (PO 01)
+    { A: day(2), C: 'PREDALE POD \nPO 01', D: 'TIP 1', F: '92/8752-P-1-1÷20', H: '40\n1159B/03.11.2026' },
+    // 10: опечатка в дате — ячейка не разбирается, строка пропускается
+    { A: day(3), C: po08, D: 'TIP 1', F: '92/8752-P-1-1379÷1400', H: '34.8\n1145B/3 0.10.2026' },
+    // 11: подходит, с серией рапорта (628 в 620÷640)
+    { C: po08, D: 'TIP 1', F: '92/8752-P-1-620÷640', H: '35\n1200B/31.10.2026' },
+    // 12: преднапряжённая балка — «Rc transf.» (J); «Rci transf.» (I) — то же, «Rc decofr.» (H) — не то
+    { C: 'GRINDA POD', D: '210-C2a', F: '92/8752-G-210-1÷5', H: '30\n1190B/20.11.2026', I: '52.4\n1201B/20.11.2026', J: '52.4\n1201B/20.11.2026' },
+  ]))
 }

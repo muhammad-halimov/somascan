@@ -7,6 +7,8 @@
  * её ждёт первая проверка; держится всё слежение; не поднялась или оборвалась — заново при следующей проверке.
  * Мышь не трогается и Betsy вперёд не выводится: доска, закрытая другим окном, — так и пишется. Доска не листается:
  * выделенное за краем доски проверит «Запись» (там доска листается), слежение смотрит видимые.
+ * У «Записи» высший приоритет: она начинается — идущая проверка прерывается (`interrupt`: драйвер закрывается вместе
+ * с недоделанными вызовами, Betsy их больше не обслуживает), а новых до её конца не будет (`ConsumWatcher`).
  *
  * РИСК: этот код движка (`engine/betsy/print`) работает не в отдельном процессе движка, а в главном: дочерний процесс
  * Windows PowerShell (драйвер окон), именованный канал и UI Automation. Ожидание ответов асинхронное — зависший драйвер
@@ -23,6 +25,9 @@ import type { Journal } from './Journal'
 /** Подробности работы с окнами слежению не нужны. */
 const QUIET: DeskLog = { step: () => undefined, detail: () => undefined }
 
+/** Сколько держать драйвер, поднятый заранее, если слежение его не взяло, мс. */
+const WARM_IDLE_MS = 5 * 60_000
+
 /** Через сколько проверок забывать найденные элементы (память драйвера). */
 const FORGET_EVERY = 20
 
@@ -36,6 +41,8 @@ export class BetsyObserver {
   private generation = 0
   /** Драйвер окон уже собирался за этот запуск программы (`prepare`). */
   private prepared = false
+  /** Драйвер, поднятый заранее (`prepare`), — для первой связи слежения; `null` — взят или не поднимался. */
+  private warm: Promise<WinDriver | null> | null = null
   /** Окно Betsy найдено при прошлой проверке (`null` — ещё не проверяли). */
   private found: boolean | null = null
   /** Строка состояния прошлой проверки: не изменилась — выделение то же, доска не читается. */
@@ -43,22 +50,38 @@ export class BetsyObserver {
   /** Последнее событие выделения (не повторяется). */
   private lastEvent: string | null = null
   private ticks = 0
+  /** Номер проверки: прерванная (`interrupt`) дальше Betsy не трогает и ничего не сообщает. */
+  private round = 0
+  /** Проверка обращается к Betsy через драйвер (связь поднята). */
+  private polling = false
 
   constructor(journal: Journal) {
     this.journal = journal
   }
 
   /**
-   * Собирает драйвер окон заранее (первый запуск — импорт UI Automation и компиляция, до минуты): запускает его
-   * и закрывает. Один раз за запуск программы, только в Windows; не вышло — попробует первая «Запись».
+   * Поднимает драйвер окон заранее (первый запуск — импорт UI Automation и компиляция, до минуты) и держит его для
+   * первой связи слежения (`connect`): «Старт» не ждёт второго PowerShell. Не понадобился за `WARM_IDLE_MS` —
+   * закрывается. Один раз за запуск программы, только в Windows; не вышло — свой драйвер поднимет «Старт» или «Запись».
    */
   prepare(): void {
     if (this.prepared || !canPrintBetsy(process.platform)) return
     this.prepared = true
-    WinDriver.start().then(
-      (driver) => driver.close(),
-      () => undefined,
-    )
+    const warm = WinDriver.start().catch(() => null)
+    this.warm = warm
+    setTimeout(() => {
+      if (this.warm !== warm) return
+      this.warm = null
+      void warm.then((driver) => driver?.close())
+    }, WARM_IDLE_MS).unref()
+  }
+
+  /** Драйвер для связи: поднятый заранее (`prepare`, один раз), иначе — новый. */
+  private async driver(): Promise<WinDriver> {
+    const warm = this.warm
+    this.warm = null
+    const ready = warm ? await warm : null
+    return ready?.alive ? ready : WinDriver.start()
   }
 
   /** Начало слежения: связь с окнами поднимается в фоне. @returns Почему нельзя (не Windows) или `null`. */
@@ -73,7 +96,8 @@ export class BetsyObserver {
   private connect(): Promise<BetsyUi | null> {
     const generation = this.generation
     const current = () => generation === this.generation
-    const opening: Promise<BetsyUi | null> = BetsyUi.open(QUIET)
+    const opening: Promise<BetsyUi | null> = this.driver()
+      .then((driver) => new BetsyUi(driver, QUIET))
       .then(
         (ui) => {
           if (!current()) {
@@ -97,8 +121,11 @@ export class BetsyObserver {
 
   /** Одна проверка: окно Betsy, выделение, событие в журнал, если изменилось. */
   async tick(): Promise<void> {
+    const round = ++this.round
     const ui = this.ui ?? (await (this.opening ?? this.connect()))
-    if (!ui) return
+    // прервана, пока поднималась связь: связь остаётся для следующих проверок
+    if (!ui || round !== this.round) return
+    this.polling = true
     try {
       if (++this.ticks % FORGET_EVERY === 0) await ui.forget()
       const betsy = await ui.attach()
@@ -109,7 +136,7 @@ export class BetsyObserver {
       if (status.text === this.lastStatus) return
       this.lastStatus = status.text
       if (status.pcs < 1) return this.report('info', message('betsyPrint.watchCleared'))
-      const board = await ui.visibleBoard()
+      const board = await ui.visibleBoard(status.pcs)
       const notGreen = board.selected.filter((c) => c.state !== 'green').length
       if (board.covered) return this.report('warn', message('betsyPrint.watchCovered', { pcs: status.pcs }))
       if (notGreen) return this.report('warn', message('betsyPrint.watchNotGreen', { pcs: status.pcs, bad: notGreen }))
@@ -119,6 +146,8 @@ export class BetsyObserver {
       this.report('ok', message('betsyPrint.watchGreen', { pcs: status.pcs }))
     } catch (e) {
       this.lastStatus = null
+      // прервана «Записью» (драйвер закрыт): не ошибка, связь поднимется при следующей проверке
+      if (round !== this.round) return
       if (e instanceof MessageError && e.msg.code === 'betsyPrint.notRunning') {
         // окна Betsy нет: один раз, пока не появится
         if (this.found !== false) this.journal.event('warn', e.msg)
@@ -137,7 +166,21 @@ export class BetsyObserver {
       }
       // слежение не останавливается: причина — в журнал
       this.report('err', message('error.other', { error: (e as Error).message }))
+    } finally {
+      this.polling = false
     }
+  }
+
+  /**
+   * Начинается «Запись»: идущая проверка прерывается. Обращается к Betsy — драйвер закрывается (недоделанные вызовы
+   * UI Automation обрываются, Betsy отвечает только «Записи»); ждёт связи — связь доподнимется, но до Betsy проверка
+   * не дойдёт. О чём уже сообщено — помнится: после «Записи» сообщается только новое.
+   */
+  interrupt(): void {
+    this.round++
+    if (!this.polling) return
+    this.ui?.close()
+    this.ui = null
   }
 
   /** Событие выделения — если отличается от прошлого. */
@@ -148,15 +191,22 @@ export class BetsyObserver {
     this.journal.event(level, msg)
   }
 
-  /** Конец слежения: связь с окнами закрывается (поднимаемая — закроется, когда поднимется). */
-  stop(): void {
-    this.generation++
-    this.ui?.close()
-    this.ui = null
-    this.opening = null
+  /** Забывает, о чём уже сообщал (журнал очищен): ближайшая проверка снова сообщит окно Betsy и выделение. */
+  forgetReported(): void {
     this.found = null
     this.lastStatus = null
     this.lastEvent = null
+  }
+
+  /** Конец слежения: связь с окнами закрывается (поднимаемая — закроется, когда поднимется). */
+  stop(): void {
+    this.generation++
+    // идущая проверка заканчивается молча
+    this.round++
+    this.ui?.close()
+    this.ui = null
+    this.opening = null
+    this.forgetReported()
     this.ticks = 0
   }
 }

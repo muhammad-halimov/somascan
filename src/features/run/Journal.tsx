@@ -10,7 +10,7 @@ import { CopyIcon, TerminalIcon, TrashIcon } from '@/components/icons/Icons'
 import { Button } from '@/components/ui/Button'
 import { FormSection, StatusBadge, type StatusTone } from '@/components/ui/Layout'
 import { useLocale, useMessages } from '@/app/i18n'
-import { journalStore, useStore } from '@/app/state'
+import { journalStore, runStore, useStore } from '@/app/state'
 import { runHeadline, triggerMessage } from '@/shared/messages'
 import type { JournalEntry, JournalEvent, JournalRun, RunOutcome } from '@/shared/protocol'
 import { Line, RunBody } from './RunBody'
@@ -24,6 +24,8 @@ export function Journal() {
   const format = useMessages()
   const { time } = useLocale()
   const entries = useStore(journalStore)
+  // слежение идёт — пустой журнал не зовёт нажать «Старт»
+  const watching = useStore(runStore).status === 'watching'
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const last = entries.at(-1)
@@ -66,7 +68,7 @@ export function Journal() {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
         }}
       >
-        {entries.length === 0 && <div className="journal-empty">{t('journal.empty')}</div>}
+        {entries.length === 0 && <div className="journal-empty">{t(watching ? 'journal.emptyWatching' : 'journal.empty')}</div>}
         {entries.map((e: JournalEntry) => (e.kind === 'event' ? <EventRow key={e.id} event={e} /> : <RunCard key={e.id} run={e} />))}
       </div>
     </FormSection>
@@ -96,9 +98,14 @@ function RunCard({ run }: { run: JournalRun }) {
     <article className={`run-card is-${run.outcome}`}>
       <header className="run-head">
         <span className="journal-time">{time(run.t)}</span>
+        {/* одной строкой: длинное имя файла сокращается многоточием (целиком — в подсказке) */}
         <span className="run-title">
-          {format(triggerMessage(run.trigger))}
-          {run.file && <span className="run-file">{run.file}</span>}
+          <span className="run-name">{format(triggerMessage(run.trigger))}</span>
+          {run.file && (
+            <span className="run-file" title={run.file}>
+              {run.file}
+            </span>
+          )}
           <span className="run-mode">{run.apply ? t('journal.modeWrite') : t('journal.modeDry')}</span>
         </span>
         <StatusBadge tone={OUTCOME_TONE[run.outcome]}>{t(`journal.outcome.${run.outcome}`)}</StatusBadge>

@@ -9,5 +9,16 @@
   "theme": {
     "toLight": "Temă luminoasă",
     "toDark": "Temă întunecată"
+  },
+  "viewer": {
+    "close": "Închide",
+    "closeLabel": "Închide vizualizarea",
+    "controls": "Mărire",
+    "zoomOut": "Mai mic",
+    "zoomOutLabel": "Micșorează",
+    "zoomIn": "Mai mare",
+    "zoomInLabel": "Mărește",
+    "reset": "Resetare",
+    "resetLabel": "Resetează mărirea"
   }
 }

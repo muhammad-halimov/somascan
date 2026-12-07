@@ -15,7 +15,7 @@ import path from 'node:path'
 import { backupStamp, BEFORE_RESTORE, isBackupStamp } from '@/shared/backups'
 import { message, MessageError, type Message, type MessageCode } from '@/shared/messages'
 import { ENGINE_FLAG, type SummaryDeferred } from '@/shared/protocol'
-import type { FileKind, TablelessDesk } from '@/shared/settings'
+import type { FileKind } from '@/shared/settings'
 
 // ── Блокировка записи ───────────────────────────────────────────────────────
 
@@ -357,7 +357,7 @@ export async function guardedWrite<T>(files: readonly GuardedFile[], options: Gu
 }
 
 /**
- * Защищённая запись разового действия (миграция, запись в рапорт, создание листов, откат): не откладывается, а не
+ * Защищённая запись разового действия (миграция, создание листов, откат): не откладывается, а не
  * выполняется — причина становится ошибкой прогона.
  * @throws {MessageError} Сообщение о причине кодом вызывающего (`codes`).
  */
@@ -383,11 +383,8 @@ export interface RestoreResult {
   savedAs: string
 }
 
-/**
- * Вид копируемого файла: таблица (у рабочих мест без таблиц копировать нечего) или документ Betsy — рапорт,
- * в который пишет лаборатория, или фиша контроля качества (`engine/betsy`).
- */
-export type BackupKind = Exclude<FileKind, TablelessDesk> | 'betsy'
+/** Вид копируемого файла: таблица или документ Betsy — фиша контроля качества (`engine/betsy`). */
+export type BackupKind = FileKind | 'betsy'
 
 /** Файл для копии: путь и вид (по виду выбирается папка копий). */
 export interface BackupFile {
@@ -395,8 +392,8 @@ export interface BackupFile {
   kind: BackupKind
 }
 
-/** Флаги видов копий в команде отката: таблица лаборатории, рапорт Betsy; у таблиц цеха флага нет. */
-const RESTORE_FLAGS: Partial<Record<BackupKind, string>> = { laborator: ENGINE_FLAG.laborator, betsy: ENGINE_FLAG.betsy }
+/** Флаги видов копий в команде отката: таблица лаборатории; у таблиц цеха флага нет, фиши не откатываются. */
+const RESTORE_FLAGS: Partial<Record<BackupKind, string>> = { laborator: ENGINE_FLAG.laborator }
 
 /** Файлы копий как аргументы команды отката (для журнала): «"S.xlsx" "P.xlsx"», «--laborator "L.xlsx"». */
 export const restoreArgs = (files: readonly BackupFile[]): string =>

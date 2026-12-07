@@ -78,12 +78,20 @@ export interface UiQuery {
    * к корню — первыми. Без него — поиск UI Automation по всем потомкам.
    */
   prune?: readonly UiType[]
+  /**
+   * При поиске вширь (`prune`): заходить только в элементы со своим окном Windows (у них есть класс окна: панели,
+   * полосы инструментов и прокрутки). Их дети видны все, но кнопки и пункты меню сами не опрашиваются — в главном
+   * окне Betsy это ~20 запросов вместо ~120.
+   */
+  windowed?: boolean
 }
 
 /** Основной цвет ячейки и окно верхнего уровня в её середине. */
 export interface CellSample {
   rgb: readonly [number, number, number]
   top: number
+  /** Сумма всех точек ячейки: та же ли в ней картинка (текст другой, а основной цвет тот же). */
+  sum?: number
 }
 
 /** Ошибка драйвера (не ответил, упал, ответил ошибкой): связь с окнами не сработала. */
@@ -307,6 +315,11 @@ export class WinDriver {
     return this.call('texts', { el })
   }
 
+  /** Место элемента сейчас (одним запросом; элемента уже нет — ошибка). */
+  rect(el: number): Promise<Rect> {
+    return this.call('rect', { el })
+  }
+
   /** Записывает значение (Value) элемента. */
   setValue(el: number, text: string): Promise<void> {
     return this.call('setValue', { el, text })
@@ -323,6 +336,11 @@ export class WinDriver {
   /** Размер основного экрана. */
   screen(): Promise<[number, number]> {
     return this.call('screen')
+  }
+
+  /** Где курсор. */
+  cursor(): Promise<[number, number]> {
+    return this.call('cursor')
   }
 
   /** Сочетание клавиш: нажимаются по порядку, отпускаются в обратном (`press('control', 'a')` — Ctrl+A). */

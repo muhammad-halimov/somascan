@@ -6,10 +6,9 @@
  *   create-sheets  создать недостающие листы проектов в Sarjele (`SheetCreator`)
  *   restore        откатить файлы к бэкапу (`Restorer`)
  *   bridge         перенести бирки с телефонов из копии Probe в Google Drive в Probe (`ProbeBridge`)
- *   lab-migrate    разделить бюллетень и дату в таблице лаборатории (`laborator/LaboratorMigration`)
  *   lab-read       последняя запись таблицы лаборатории — в итог, таблица не меняется (`laborator/LaboratorReader`)
- *   betsy-write    результат лаборатории элемента рапорта Betsy — в строку 6 рапорта (`betsy/BetsyWriter`)
- *   betsy-print    печать фиши выделенного на доске Betsy в DOCX (`betsy/print/BetsyPrinter`, только Windows)
+ *   betsy-print    печать фиши выделенного на доске Betsy в DOCX с подписями и результатом лаборатории из её таблицы
+ *                  (`betsy/print/BetsyPrinter`, только Windows)
  *
  * У каждой команды — что должно быть задано (`USAGE`): не задано — ошибка параметров в итоге. Итог прогона
  * (`RunSummary`) пишется в JSON_OUT и при ошибке. Код выхода (`ENGINE_EXIT`): 0 — готово, 1 — ошибка, 3 — запись
@@ -18,13 +17,10 @@
 import fs from 'node:fs'
 import { message, MessageError, type MessageCode } from '@/shared/messages'
 import { ENGINE_EXIT, type EngineScan, type RunSummary } from '@/shared/protocol'
-import { isTableDesk } from '@/shared/settings'
 import type { EngineCommand, EngineOptions } from './EngineOptions'
 import { BetsyPrinter } from './betsy/print/BetsyPrinter'
-import { BetsyWriter } from './betsy/BetsyWriter'
-import { CancelledError } from './Cancel'
+import { abortable, CancelledError } from './Cancel'
 import { Backups } from './FileGuard'
-import { LaboratorMigration } from './laborator/LaboratorMigration'
 import { LaboratorReader } from './laborator/LaboratorReader'
 import { hasChanges, Planner } from './planning/Planner'
 import { ProbeBridge } from './ProbeBridge'
@@ -52,20 +48,18 @@ interface Usage {
 const ATELIER_FILES: Usage = { given: (o) => !!(o.consum && o.sarjele && o.probe), error: 'error.usage', hint: true }
 
 /** Задана таблица лаборатории. */
-const labTable = (o: EngineOptions): boolean => o.desk?.kind === 'laborator' && !!o.desk.file
+const labTable = (o: EngineOptions): boolean => !!o.lab
 
 /** Что должно быть задано у каждой команды. */
 const USAGE: Record<EngineCommand, Usage> = {
   sync: ATELIER_FILES,
   scan: ATELIER_FILES,
   'create-sheets': ATELIER_FILES,
-  // у рабочего места без таблиц откатывать нечего
-  restore: { given: (o) => !o.desk || isTableDesk(o.desk.kind), error: 'error.usage' },
+  // таблица лаборатории — сама; таблицы цеха сверяет откат (без копий Sarjele и Probe он не выполняется)
+  restore: { given: (o) => !o.restore?.lab || labTable(o), error: 'error.labUsage' },
   bridge: { given: (o) => !!(o.copy && o.probe), error: 'error.bridgeUsage' },
-  'lab-migrate': { given: (o) => labTable(o) && o.migrateTable, error: 'error.labUsage' },
   'lab-read': { given: labTable, error: 'error.labUsage' },
-  'betsy-write': { given: (o) => labTable(o) && !!o.betsyReport, error: 'error.betsyUsage' },
-  'betsy-print': { given: (o) => o.desk?.kind === 'calitate' && !!o.betsyDir, error: 'error.betsyPrintUsage' },
+  'betsy-print': { given: (o) => !!o.betsyDir, error: 'error.betsyPrintUsage' },
 }
 
 /**
@@ -80,8 +74,15 @@ export class SyncEngine {
   private readonly out: TextSink
   /** Метка прогона (бэкапы). */
   private readonly stamp: string
-  /** Отмена прогона (запись в рапорт Betsy, печать из Betsy). */
+  /** Отмена прогона (печать из Betsy). */
   private readonly signal: AbortSignal | undefined
+  /**
+   * Запасной запуск (`--standby`): разрешение главного процесса начать. Печать из Betsy до него готовится
+   * (`BetsyPrinter`), остальные команды просто ждут.
+   */
+  private readonly go: Promise<void> | null
+  /** Запасной запуск получил разрешение начать: его итог нужен главному процессу. */
+  private allowed = false
   /** Сведения для вкладки «Связи» (`scan`). */
   private scanned: EngineScan | null = null
 
@@ -92,30 +93,24 @@ export class SyncEngine {
     'create-sheets': (report) => new SheetCreator(this.options, report, this.stamp).run(),
     restore: (report) => new Restorer(this.options, report).run(),
     bridge: (report) => new ProbeBridge(this.options, report, this.stamp).run(),
-    'lab-migrate': (report) => {
-      const { apply, guardOpenFiles, backupDays } = this.options
-      return new LaboratorMigration({ file: this.deskFile, apply, guardOpenFiles, backupDays }, report, this.stamp).run()
-    },
     'lab-read': (report) => {
       const { signature, backupDays } = this.options
-      return new LaboratorReader({ file: this.deskFile, signature, backupDays }, report, this.stamp).run()
-    },
-    'betsy-write': (report) => {
-      const { betsyReport, signature, backupDays, guardOpenFiles } = this.options
-      return new BetsyWriter({ lab: this.deskFile, file: betsyReport, signature, backupDays, guardOpenFiles }, report, this.stamp, this.signal).run()
+      return new LaboratorReader({ file: this.options.lab, signature, backupDays }, report, this.stamp).run()
     },
     'betsy-print': (report) => {
-      const { betsyDir, apply, backupDays, signature, atelierSignature } = this.options
+      const { betsyDir, apply, backupDays, signature, atelierSignature, lab, labSignature } = this.options
       const signatures = { inspector: signature, atelier: atelierSignature }
-      return new BetsyPrinter({ dir: betsyDir, apply, backupDays, signatures }, report, this.stamp, this.signal).run()
+      return new BetsyPrinter({ dir: betsyDir, apply, backupDays, signatures, lab, labSignature, standby: this.go }, report, this.stamp, this.signal).run()
     },
   }
 
-  constructor(options: EngineOptions, out: TextSink = consoleSink, now = new Date(), signal?: AbortSignal) {
+  constructor(options: EngineOptions, out: TextSink = consoleSink, now = new Date(), signal?: AbortSignal, go: Promise<void> | null = null) {
     this.options = options
     this.out = out
     this.stamp = Backups.stamp(now)
     this.signal = signal
+    this.go = go
+    void go?.then(() => (this.allowed = true))
   }
 
   /** @returns Код выхода процесса. */
@@ -131,6 +126,8 @@ export class SyncEngine {
       }
       // у `scan` технический текст — не журнал прогона
       if (command !== 'scan') report.say('tech.engine', { version: ENGINE_VERSION })
+      // запасной запуск: готовиться заранее умеет только печать из Betsy, остальное до разрешения не начинается
+      if (this.go && command !== 'betsy-print') await abortable(this.go, this.signal)
       return await this.commands[command](report)
     } catch (e) {
       if (e instanceof CancelledError) {
@@ -145,13 +142,9 @@ export class SyncEngine {
       }
       return ENGINE_EXIT.error
     } finally {
-      this.writeJson(command === 'scan' ? (this.scanned ?? { error: report.summary.error }) : report.summary)
+      // запасной запуск, кончившийся до разрешения (отказ, ошибка подготовки), не прогон: его итог никто не прочтёт
+      if (!this.go || this.allowed) this.writeJson(command === 'scan' ? (this.scanned ?? { error: report.summary.error }) : report.summary)
     }
-  }
-
-  /** Таблица рабочего места (проверена в `USAGE`). */
-  private get deskFile(): string {
-    return this.options.desk?.file ?? ''
   }
 
   /** Записывает JSON итога, если путь задан. */

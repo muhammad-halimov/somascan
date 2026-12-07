@@ -9,5 +9,16 @@
   "theme": {
     "toLight": "Light theme",
     "toDark": "Dark theme"
+  },
+  "viewer": {
+    "close": "Close",
+    "closeLabel": "Close the view",
+    "controls": "Zoom",
+    "zoomOut": "Smaller",
+    "zoomOutLabel": "Zoom out",
+    "zoomIn": "Larger",
+    "zoomInLabel": "Zoom in",
+    "reset": "Reset",
+    "resetLabel": "Reset the zoom"
   }
 }

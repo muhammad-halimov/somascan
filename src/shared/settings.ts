@@ -81,17 +81,25 @@ export const MAX_INTERVAL_SEC = 10
 export const MIN_INTERVAL_SEC = 2
 
 /**
- * Рабочие места: цех (Consum → Sarjele и Probe), лаборатория (таблица коэффициентов) и контроль качества
- * (пока без обработки).
+ * Рабочие места: цех (Consum → Sarjele и Probe) и контроль качества (фиша из Betsy с подписями и результатом
+ * лаборатории из таблицы коэффициентов). Лаборатория была отдельным рабочим местом — теперь её таблица, подпись
+ * лаборанта и запись результата в фишу — у контроля качества.
  */
-export const WORKPLACES = ['atelier', 'laborator', 'calitate'] as const
+export const WORKPLACES = ['atelier', 'calitate'] as const
 /** Рабочее место: вкладки вверху «Главной», от него зависят «Хранилище», «Связи» и «Расширенные». */
 export type Workplace = (typeof WORKPLACES)[number]
 
-/** Рабочие места с одной таблицей (лаборатория, контроль качества): «Связей», Google Drive и правил цеха у них нет. */
-export const DESKS = ['laborator', 'calitate'] as const
+/** Рабочие места с одной таблицей и своим местом хранения (контроль качества): «Связей», Google Drive и правил цеха у них нет. */
+export const DESKS = ['calitate'] as const
 /** Рабочее место с одной таблицей. */
 export type Desk = (typeof DESKS)[number]
+/**
+ * Таблица рабочего места с одной таблицей — её вид в «Хранилище», копиях и движке: у контроля качества — таблица
+ * коэффициентов лаборатории (`Laborator.xlsx` или `.xls`), из неё результат идёт в фишу.
+ */
+export const DESK_TABLES = { calitate: 'laborator' } as const satisfies Record<Desk, string>
+/** Вид таблицы рабочего места с одной таблицей. */
+export type DeskTable = (typeof DESK_TABLES)[Desk]
 /** Цех ли это: только у него «Связи», правила выбора плавки, режим записи и новые проекты из Consum. */
 export const isAtelier = (workplace: Workplace): workplace is 'atelier' => workplace === 'atelier'
 /** Есть ли у рабочего места вкладка «Связи» (проекты Consum и привязки элементов к блокам): только у цеха. */
@@ -104,10 +112,14 @@ export const DESK_TARGETS = ['local', 'smb'] as const
 /** Место хранения таблицы рабочего места с одной таблицей. */
 export type DeskTarget = (typeof DESK_TARGETS)[number]
 
-/** Вид файла в «Хранилище»: таблицы цеха и таблица рабочего места с одной таблицей (вид — его имя). */
-export type FileKind = 'consum' | 'sarjele' | 'probe' | Desk
+/** Вид файла в «Хранилище»: таблицы цеха и таблица рабочего места с одной таблицей (`DESK_TABLES`). */
+export type FileKind = 'consum' | 'sarjele' | 'probe' | DeskTable
 /** Таблицы цеха (набор `FileSet`). */
-export type AtelierFileKind = Exclude<FileKind, Desk>
+export type AtelierFileKind = Exclude<FileKind, DeskTable>
+/** Таблица ли это рабочего места с одной таблицей (не цеха). */
+export const isDeskTable = (kind: FileKind): kind is DeskTable => (Object.values(DESK_TABLES) as FileKind[]).includes(kind)
+/** Чья это таблица: рабочее место с одной таблицей. */
+export const deskOfTable = (kind: DeskTable): Desk => DESKS.find((d) => DESK_TABLES[d] === kind)!
 
 /** Обычные имена таблиц: имена в папке Google Drive по умолчанию, имя копии Probe для телефонов, примеры путей. */
 export const DEFAULT_FILE_NAMES: Record<FileKind, string> = {
@@ -115,7 +127,6 @@ export const DEFAULT_FILE_NAMES: Record<FileKind, string> = {
   sarjele: 'Sarjele din elemente.xlsx',
   probe: 'Probe otel.xlsx',
   laborator: 'Laborator.xlsx',
-  calitate: 'Calitate.xlsx',
 }
 
 /** Маска пароля для окна: сам пароль окно получает только по нажатию на «глазок». */
@@ -166,7 +177,7 @@ export interface FirestoreSettings {
 
 /**
  * Рабочее место с одной таблицей: своё место хранения (этот компьютер или сетевой диск — учётная запись
- * и расположение у сетевого диска общие с цехом) и таблица (`Laborator.xlsx`, `Calitate.xlsx`) — своя у каждого места.
+ * и расположение у сетевого диска общие с цехом) и таблица (`Laborator.xlsx`) — своя у каждого места хранения.
  */
 export interface DeskSettings {
   target: DeskTarget
@@ -174,16 +185,12 @@ export interface DeskSettings {
 }
 
 /**
- * Рапорты Betsy (`engine/betsy`): папка рапортов — пишется последний рапорт в ней — или (`manual`) рапорт,
- * выбранный вручную. Свои у каждого места хранения (на сетевом диске — путь в общей папке; у Google Drive —
- * путь на этом компьютере), общие у рабочих мест. У контроля качества (`BETSY_OUTPUTS`) папка — куда ложится
- * напечатанная из Betsy фиша: «Вручную» у него нет.
+ * Рапорты Betsy (`engine/betsy`): директория рапортов — туда ложится фиша, напечатанная из Betsy («Запись»
+ * контроля качества). Своя у каждого места хранения (на сетевом диске — путь в общей папке; у Google Drive —
+ * путь на этом компьютере), общая у рабочих мест.
  */
 export interface BetsySettings {
-  /** Рапорт выбран вручную (иначе — последний в папке). */
-  manual: boolean
   dirs: Record<StorageTarget, string>
-  files: Record<StorageTarget, string>
 }
 
 /** Файлы одного места хранения (в Google Drive — имена файлов в папке). */
@@ -212,10 +219,10 @@ export interface AppSettings {
   desks: Record<Desk, DeskSettings>
   betsy: BetsySettings
   /**
-   * Подписи рабочих мест (инженер-координатор цеха, лаборант, контролёр качества): PNG с прозрачным фоном в папке данных
-   * программы (`host/SignatureService`) или пусто — не выбрана.
+   * Подписи (`SIGNATURES`: цеха, технолога, лаборанта): PNG с прозрачным фоном в папке данных программы
+   * (`host/SignatureService`) или пусто — не выбрана.
    */
-  signatures: Record<Workplace, string>
+  signatures: Record<Signature, string>
   /** Лист Probe; пусто — лист текущего года. */
   sheet: string
   smb: SmbSettings
@@ -262,13 +269,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     smb: { consums: [''], sarjele: '', probe: '' },
     googleDrive: { consums: [''], sarjele: DEFAULT_FILE_NAMES.sarjele, probe: DEFAULT_FILE_NAMES.probe },
   },
-  locked: { consum: false, sarjele: false, probe: false, laborator: false, calitate: false, folder: false, copy: false, betsy: false },
-  desks: {
-    laborator: { target: 'local', files: { local: '', smb: '' } },
-    calitate: { target: 'local', files: { local: '', smb: '' } },
-  },
-  betsy: { manual: false, dirs: { local: '', smb: '', googleDrive: '' }, files: { local: '', smb: '', googleDrive: '' } },
-  signatures: { atelier: '', laborator: '', calitate: '' },
+  locked: { consum: false, sarjele: false, probe: false, laborator: false, folder: false, copy: false, betsy: false },
+  desks: { calitate: { target: 'local', files: { local: '', smb: '' } } },
+  betsy: { dirs: { local: '', smb: '', googleDrive: '' } },
+  signatures: { atelier: '', calitate: '', laborator: '' },
   sheet: '',
   smb: { host: '', share: '', anonymous: false, domain: '', username: '', password: '' },
   googleDrive: { account: '', folder: '', token: '' },
@@ -319,55 +323,48 @@ export const activeFiles = (s: AppSettings): FileSet => s.files[s.target]
 /** Таблица рабочего места `desk` в его текущем месте хранения. */
 export const deskFile = (s: AppSettings, desk: Desk): string => s.desks[desk].files[s.desks[desk].target]
 
-/** Место хранения рабочего места: у лаборатории и контроля качества — своё. */
+/** Место хранения рабочего места: у контроля качества — своё. */
 export function workplaceTarget(s: AppSettings, workplace: Workplace = s.workplace): StorageTarget {
   const desk = deskOf(workplace)
   return desk ? s.desks[desk].target : s.target
 }
 
-/** Рабочие места, у которых «Запись» пишет в рапорт Betsy; у остальных она пока не настроена. */
-export const BETSY_WRITERS = ['laborator', 'calitate'] as const satisfies readonly Workplace[]
 /**
- * Есть ли у рабочего места «Запись»: лаборатория пишет результат в строку 6 рапорта, контроль качества печатает
- * фишу из Betsy в директорию рапортов.
+ * Рабочие места, работающие с окнами Betsy (контроль качества): «Старт» — просмотр Betsy (выделение на доске —
+ * в журнал) вместо слежения за таблицами, «Запись» — печать фиши.
  */
-export const canWriteBetsy = isOneOf(BETSY_WRITERS)
-
-/** Рабочие места, у которых директория рапортов — куда ложится рапорт (печать из Betsy): «Вручную» у них нет. */
-export const BETSY_OUTPUTS = ['calitate'] as const satisfies readonly Workplace[]
-/** Директория рапортов рабочего места — куда ложится рапорт. */
-export const isBetsyOutput = isOneOf(BETSY_OUTPUTS)
+export const BETSY_WORKPLACES = ['calitate'] as const satisfies readonly Workplace[]
+/** Работает ли рабочее место с окнами Betsy: его «Старт» — просмотр Betsy. */
+export const usesBetsy = isOneOf(BETSY_WORKPLACES)
+/**
+ * Есть ли у рабочего места «Запись»: контроль качества печатает фишу из Betsy в директорию рапортов, ставит подписи
+ * и записывает результат лаборатории; у цеха она пока не настроена.
+ */
+export const canWriteBetsy = usesBetsy
 
 /** Платформы, где программа работает с окнами Betsy (печать фиши, просмотр Betsy): только Windows (UI Automation). */
 const BETSY_UI_PLATFORMS: readonly string[] = ['win32']
 /** Можно ли на этой платформе (`process.platform`) печатать из Betsy и следить за доской Betsy. */
 export const canPrintBetsy = (platform: string): boolean => BETSY_UI_PLATFORMS.includes(platform)
 
-/** Рабочие места без таблиц в «Хранилище»: контроль качества пока работает только с Betsy. */
-export const TABLELESS = ['calitate'] as const satisfies readonly Workplace[]
-/** Есть ли у рабочего места таблицы. */
-export const hasTables = (workplace: Workplace): boolean => !isOneOf(TABLELESS)(workplace)
-/** Рабочее место без таблиц: копировать и откатывать у него нечего. */
-export type TablelessDesk = (typeof TABLELESS)[number]
-/** Рабочее место с одной таблицей, у которого таблица есть (лаборатория). */
-export type TableDesk = Exclude<Desk, TablelessDesk>
-/** Есть ли у рабочего места с одной таблицей таблица. */
-export const isTableDesk = (desk: Desk): desk is TableDesk => hasTables(desk)
+/** Директория рапортов рабочего места (куда ложится фиша из Betsy) в его месте хранения; пусто — не задана. */
+export const betsyDir = (s: AppSettings, workplace: Workplace = s.workplace): string => s.betsy.dirs[workplaceTarget(s, workplace)]
 
-/** Выбран ли рапорт вручную (у рабочих мест, куда рапорт ложится, — никогда). */
-export const betsyManual = (s: AppSettings, workplace: Workplace = s.workplace): boolean => s.betsy.manual && !isBetsyOutput(workplace)
-
-/** Рапорт Betsy или директория рапортов рабочего места (`betsyManual` — рапорт); пусто — не задано. */
-export function betsySource(s: AppSettings, workplace: Workplace = s.workplace): string {
-  const target = workplaceTarget(s, workplace)
-  return betsyManual(s, workplace) ? s.betsy.files[target] : s.betsy.dirs[target]
-}
+/**
+ * Чьи подписи хранит программа: цеха (строки «Sef atelier carcase armatura» фиши), технолога (строки контроля
+ * качества) и лаборанта (строка результата лаборатории). Все три идут в фишу Calitate и выбираются в её «Расширенных»
+ * (`WORKPLACE_SIGNATURES`); ключ `atelier` остаётся ключом подписи цеха в сохранённых настройках.
+ */
+export const SIGNATURES = ['atelier', 'calitate', 'laborator'] as const
+/** Чья подпись. */
+export type Signature = (typeof SIGNATURES)[number]
+/** Подписи в «Расширенных» рабочего места, по порядку: у цеха своих нет, у контроля качества — все три. */
+export const WORKPLACE_SIGNATURES: Record<Workplace, readonly Signature[]> = { atelier: [], calitate: ['calitate', 'laborator', 'atelier'] }
 
 /** Разбирает рапорты Betsy. */
 function parseBetsy(raw: unknown): BetsySettings {
   const src = isRecord(raw) ? raw : {}
-  const paths = (key: string) => Object.fromEntries(TARGETS.map((t) => [t, readString(src[key], t, '')])) as Record<StorageTarget, string>
-  return { manual: readBoolean(src, 'manual', false), dirs: paths('dirs'), files: paths('files') }
+  return { dirs: Object.fromEntries(TARGETS.map((t) => [t, readString(src.dirs, t, '')])) as Record<StorageTarget, string> }
 }
 
 /** Разбирает место хранения и таблицы рабочего места с одной таблицей. */
@@ -380,6 +377,20 @@ function parseDesk(raw: unknown, fallback: DeskSettings): DeskSettings {
   }
 }
 
+/**
+ * Контроль качества из сохранённых настроек. Прежде таблица коэффициентов была у отдельного рабочего места
+ * «Лаборатория» (`desks.laborator`, в первой версии — поле `laborator`): её пути переходят к контролю качества
+ * (место хранения — его: с ним связана директория рапортов); в текущем месте хранения пути нет — берётся тот, с которым
+ * работала лаборатория.
+ */
+function parseCalitate(desks: Record<string, unknown>, legacy: unknown, fallback: DeskSettings): DeskSettings {
+  const own = parseDesk(desks.calitate, fallback)
+  const lab = parseDesk(desks.laborator ?? legacy, fallback)
+  const files = { local: own.files.local || lab.files.local, smb: own.files.smb || lab.files.smb }
+  files[own.target] ||= lab.files[lab.target]
+  return { target: own.target, files }
+}
+
 /** Разбирает сохранённые настройки поле за полем, подставляя значения по умолчанию. */
 export function parseSettings(raw: unknown, defaults: AppSettings = DEFAULT_SETTINGS): AppSettings {
   const src = isRecord(raw) ? raw : {}
@@ -389,8 +400,8 @@ export function parseSettings(raw: unknown, defaults: AppSettings = DEFAULT_SETT
   const firestore = isRecord(src.firestore) ? src.firestore : {}
   const desks = isRecord(src.desks) ? src.desks : {}
   const signatures = isRecord(src.signatures) ? src.signatures : {}
-  // подпись лаборатории сначала хранилась в её настройках (`desks.laborator.signature`)
-  const signature = (w: Workplace) => readString(signatures, w, isOneOf(DESKS)(w) ? readString(desks[w], 'signature', '') : '')
+  // подпись лаборанта сначала хранилась в настройках лаборатории (`desks.laborator.signature`)
+  const signature = (owner: Signature) => readString(signatures, owner, owner === 'atelier' ? '' : readString(desks[owner], 'signature', ''))
   const target = isOneOf(TARGETS)(src.target) ? src.target : defaults.target
   const files = isRecord(src.files) ? src.files : {}
   const parsed = { local: parseFileSet(files.local), smb: parseFileSet(files.smb), googleDrive: parseFileSet(files.googleDrive, defaults.files.googleDrive) }
@@ -401,7 +412,8 @@ export function parseSettings(raw: unknown, defaults: AppSettings = DEFAULT_SETT
   return {
     running: readBoolean(src, 'running', defaults.running),
     write: readBoolean(src, 'write', defaults.write),
-    workplace: isOneOf(WORKPLACES)(src.workplace) ? src.workplace : defaults.workplace,
+    // лаборатория перешла к контролю качества
+    workplace: isOneOf(WORKPLACES)(src.workplace) ? src.workplace : src.workplace === 'laborator' ? 'calitate' : defaults.workplace,
     language: isOneOf(LANGUAGES)(src.language) ? src.language : defaults.language,
     theme: isOneOf(THEMES)(src.theme) ? src.theme : defaults.theme,
     target,
@@ -411,18 +423,13 @@ export function parseSettings(raw: unknown, defaults: AppSettings = DEFAULT_SETT
       sarjele: readBoolean(locked, 'sarjele', defaults.locked.sarjele),
       probe: readBoolean(locked, 'probe', defaults.locked.probe),
       laborator: readBoolean(locked, 'laborator', defaults.locked.laborator),
-      calitate: readBoolean(locked, 'calitate', defaults.locked.calitate),
       folder: readBoolean(locked, 'folder', defaults.locked.folder),
       copy: readBoolean(locked, 'copy', defaults.locked.copy),
       betsy: readBoolean(locked, 'betsy', defaults.locked.betsy),
     },
-    desks: {
-      // первая версия хранила лабораторию отдельным полем `laborator`
-      laborator: parseDesk(desks.laborator ?? src.laborator, defaults.desks.laborator),
-      calitate: parseDesk(desks.calitate, defaults.desks.calitate),
-    },
+    desks: { calitate: parseCalitate(desks, src.laborator, defaults.desks.calitate) },
     betsy: parseBetsy(src.betsy),
-    signatures: { atelier: signature('atelier'), laborator: signature('laborator'), calitate: signature('calitate') },
+    signatures: { atelier: signature('atelier'), calitate: signature('calitate'), laborator: signature('laborator') },
     sheet: readString(src, 'sheet', defaults.sheet),
     smb: {
       host: readString(smb, 'host', ''),

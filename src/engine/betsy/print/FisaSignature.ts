@@ -2,7 +2,7 @@
  * Подписи в фише (контроль качества, `BetsyPrinter`): изображение — в ячейку «Semnatura» каждой строки своего
  * ответственного (`FISA_SIGNERS`):
  *
- *   контролёр  «Inginer controlul calitatii» / «Ing. Calitate» — подпись «Качества»; Armat 1, 2, 3, 5, 7, 8,
+ *   технолог   «Inginer controlul calitatii» / «Ing. Calitate» — подпись «Качества»; Armat 1, 2, 3, 5, 7, 8,
  *              Prec 1, 2, 3, 6, 8, 9;
  *   цех        «Sef atelier carcase armatura» — подпись «Цеха»; Armat 2, 9, Prec 2, 10.
  *
@@ -29,7 +29,7 @@ interface SignerSpec {
   name: string
 }
 
-/** Подписи фиши: контролёр — подпись «Качества», начальник цеха арматурных каркасов — подпись «Цеха». */
+/** Подписи фиши: технолог — подпись «Качества», начальник цеха арматурных каркасов — подпись «Цеха». */
 export const FISA_SIGNERS: Record<FisaSigner, SignerSpec> = {
   inspector: {
     role: /^(inginer controlul calitatii|ing\.?\s*calitate)$/,

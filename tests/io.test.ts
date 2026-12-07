@@ -129,7 +129,7 @@ test('метки бэкапов: время прогона и состояние
   assert.ok(!isBackupStamp('Sarjele.xlsx'))
   assert.deepEqual(Backups.stampsOf([`${stamp}_S.xlsx`, 'чужой.txt', `${BEFORE_RESTORE}-${stamp}_S.xlsx`]), [`${BEFORE_RESTORE}-${stamp}`, stamp])
   assert.equal(restoreArgs([{ file: '/a/S.xlsx', kind: 'sarjele' }, { file: '/a/P.xlsx', kind: 'probe' }]), '"/a/S.xlsx" "/a/P.xlsx"')
-  assert.equal(restoreArgs([{ file: '/a/L.xlsx', kind: 'laborator' }, { file: '/a/R.docx', kind: 'betsy' }]), '--laborator "/a/L.xlsx" --betsy "/a/R.docx"')
+  assert.equal(restoreArgs([{ file: '/a/L.xlsx', kind: 'laborator' }]), '--laborator "/a/L.xlsx"')
 })
 
 test('SafeSave: проверка не прошла — временный файл удалён, оригинал цел', async () => {
